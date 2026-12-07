@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import shutil
 import time
 from dataclasses import asdict, dataclass
@@ -201,12 +202,16 @@ def train_nnue(
     val_ds = WbinBatchDataset(val_shards, batch_size=batch_size, shuffle=False, seed=seed)
 
     pin = device.type == "cuda"
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=None,
-        num_workers=preset.num_workers if device.type == "cuda" else 0,
-        pin_memory=pin,
-    )
+    cpu_count = os.cpu_count() or 2
+    workers = min(max(preset.num_workers, cpu_count - 1), 8) if device.type == "cuda" else 0
+    loader_kwargs = {
+        "batch_size": None,
+        "num_workers": workers,
+        "pin_memory": pin,
+    }
+    if workers > 0:
+        loader_kwargs["prefetch_factor"] = 4
+    train_loader = DataLoader(train_ds, **loader_kwargs)
     val_loader = DataLoader(
         val_ds,
         batch_size=None,

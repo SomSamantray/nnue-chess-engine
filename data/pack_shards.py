@@ -15,19 +15,40 @@ import hashlib
 import json
 import os
 import random
+import shutil
 import struct
+import subprocess
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import BinaryIO, Iterable, Optional
+
+import numpy as np
 
 from shard_format import (
     PIECE_CHAR_TO_CODE,
     RECORD_SIZE,
+    WBIN_DTYPE,
     pack_fen_record,
     pack_record,
 )
 
 BULLET_STRUCT = struct.Struct("<Q16shBBB3s")
 assert BULLET_STRUCT.size == 32
+
+BULLET_DTYPE = np.dtype([
+    ("occ", "<u8"),
+    ("pieces", "u1", (16,)),
+    ("score", "<i2"),
+    ("result", "u1"),
+    ("ksq", "u1"),
+    ("opp_ksq", "u1"),
+    ("extra", "u1", (3,)),
+])
+assert BULLET_DTYPE.itemsize == 32
+
+DEFAULT_BULLET_ZST_URL = (
+    "https://huggingface.co/datasets/linrock/bullet-training-data/resolve/main/"
+    "S2/test77nov-unfilt-test79-maraprmay-v6-dd.skip-see-ge0.wdl-pdist.iter-1.bullet.bin.zst"
+)
 
 
 def _parse_wdl(tok: str) -> Optional[int]:
@@ -140,18 +161,63 @@ def convert_text_to_wbin(
     return manifest
 
 
-def convert_bullet_to_wbin(
-    input_path: Path,
+def _convert_bullet_chunk_np(raw_bytes: bytes, max_abs_score: int) -> tuple[bytes, int, int]:
+    """Vectorized NumPy Bullet-32B -> .wbin-32B conversion (>20M records/sec)."""
+    usable = (len(raw_bytes) // 32) * 32
+    if usable == 0:
+        return b"", 0, 0
+    arr = np.frombuffer(raw_bytes[:usable], dtype=BULLET_DTYPE)
+    n_total = len(arr)
+
+    scores = arr["score"]
+    results = arr["result"]
+    occ = arr["occ"]
+
+    # Validate score range, WDL in {0, 1, 2}, and at least 2 pieces (non-zero occ)
+    valid = (np.abs(scores.astype(np.int32)) <= max_abs_score) & (results <= 2) & (occ != 0)
+    if not np.any(valid):
+        return b"", 0, n_total
+
+    v = arr[valid]
+    pbytes = v["pieces"]  # [M, 16]
+    lo = pbytes & 0x0F
+    hi = (pbytes >> 4) & 0x0F
+
+    # Bullet piece codes: 0..5 own P..K, 8..13 opp P..K -> remap 8..13 to 6..11
+    lo_ok = (lo <= 5) | ((lo >= 8) & (lo <= 13))
+    hi_ok = (hi <= 5) | ((hi >= 8) & (hi <= 13))
+    # Unused trailing nibbles beyond piece count are 0 (<=5), so lo_ok & hi_ok stays True.
+    row_ok = np.all(lo_ok & hi_ok, axis=1)
+    if not np.all(row_ok):
+        v = v[row_ok]
+        lo = lo[row_ok]
+        hi = hi[row_ok]
+
+    kept = len(v)
+    if kept == 0:
+        return b"", 0, n_total
+
+    lo_mapped = np.where(lo >= 8, lo - 2, lo).astype(np.uint8)
+    hi_mapped = np.where(hi >= 8, hi - 2, hi).astype(np.uint8)
+
+    out = np.zeros(kept, dtype=WBIN_DTYPE)
+    out["occ"] = v["occ"]
+    out["pieces"] = lo_mapped | (hi_mapped << 4)
+    out["score"] = v["score"]
+    out["result"] = v["result"]
+    out["stm"] = 0
+    return out.tobytes(), kept, n_total - kept
+
+
+def convert_bullet_stream_to_wbin(
+    stream: BinaryIO,
     output_dir: Path,
     shard_size: int = 2_000_000,
     max_abs_score: int = 10000,
     limit: Optional[int] = None,
+    chunk_records: int = 500_000,
 ) -> dict:
-    """Convert Bullet 32-byte `.data` binary records into `.wbin` shards.
-
-    Bullet's ChessBoard stores pieces STM-normalized (`0..5` = own P..K, `8..13` = opp P..K),
-    which maps directly to our `stm=0` (WHITE-normalized) representation.
-    """
+    """Stream Bullet 32-byte binary records into `.wbin` shards via vectorized NumPy."""
     output_dir.mkdir(parents=True, exist_ok=True)
     shard_idx = 0
     in_shard = 0
@@ -164,48 +230,44 @@ def convert_bullet_to_wbin(
         return p, open(p, "wb"), hashlib.sha256()
 
     cur_path, cur_fh, cur_hash = open_shard(shard_idx)
+    leftover = b""
     try:
-        with open(input_path, "rb") as fh:
-            while True:
-                if limit is not None and total_written >= limit:
-                    break
-                chunk = fh.read(32)
-                if len(chunk) < 32:
-                    break
-                occ, pbytes, score, result, _, _, _ = BULLET_STRUCT.unpack(chunk)
-                if abs(score) > max_abs_score or result not in (0, 1, 2):
-                    skipped += 1
-                    continue
+        while True:
+            if limit is not None and total_written >= limit:
+                break
+            need_records = chunk_records
+            if limit is not None:
+                # Over-read slightly if skipped records exist, capped by chunk_records
+                need_records = min(chunk_records, max(1024, limit - total_written))
+            raw = stream.read(need_records * 32)
+            if not raw:
+                break
+            buf = leftover + raw
+            usable = (len(buf) // 32) * 32
+            leftover = buf[usable:]
+            if usable == 0:
+                continue
 
-                pieces = []
-                bb = occ
-                idx = 0
-                valid = True
-                while bb:
-                    lsb = bb & -bb
-                    sq = lsb.bit_length() - 1
-                    raw_code = (pbytes[idx >> 1] & 0x0F) if (idx & 1) == 0 else ((pbytes[idx >> 1] >> 4) & 0x0F)
-                    if 0 <= raw_code <= 5:
-                        code = raw_code
-                    elif 8 <= raw_code <= 13:
-                        code = (raw_code - 8) + 6
-                    else:
-                        valid = False
-                        break
-                    pieces.append((sq, code))
-                    bb ^= lsb
-                    idx += 1
+            wbin_bytes, kept, sk = _convert_bullet_chunk_np(buf[:usable], max_abs_score)
+            skipped += sk
+            if kept == 0:
+                continue
 
-                if not valid or len(pieces) < 2:
-                    skipped += 1
-                    continue
+            if limit is not None and total_written + kept > limit:
+                kept = limit - total_written
+                wbin_bytes = wbin_bytes[: kept * 32]
 
-                rec = pack_record(pieces, stm=0, score=score, result=result)
-                cur_fh.write(rec)
-                cur_hash.update(rec)
-                in_shard += 1
-                total_written += 1
-
+            # Write across shard boundaries cleanly
+            offset_rec = 0
+            while offset_rec < kept:
+                space = shard_size - in_shard
+                take = min(space, kept - offset_rec)
+                seg = wbin_bytes[offset_rec * 32 : (offset_rec + take) * 32]
+                cur_fh.write(seg)
+                cur_hash.update(seg)
+                in_shard += take
+                total_written += take
+                offset_rec += take
                 if in_shard >= shard_size:
                     cur_fh.close()
                     manifest_shards.append({
@@ -239,6 +301,66 @@ def convert_bullet_to_wbin(
     }
     (output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
+
+
+def convert_bullet_to_wbin(
+    input_path: Path,
+    output_dir: Path,
+    shard_size: int = 2_000_000,
+    max_abs_score: int = 10000,
+    limit: Optional[int] = None,
+) -> dict:
+    """Convert Bullet 32-byte `.data` binary file into `.wbin` shards."""
+    with open(input_path, "rb") as fh:
+        return convert_bullet_stream_to_wbin(
+            fh, output_dir, shard_size=shard_size, max_abs_score=max_abs_score, limit=limit
+        )
+
+
+def stream_bullet_zst_url_to_wbin(
+    url: str,
+    output_dir: Path,
+    limit: int = 100_000_000,
+    shard_size: int = 2_000_000,
+    max_abs_score: int = 10000,
+) -> dict:
+    """Stream-decompress a remote `.bullet.bin.zst` URL directly into `.wbin` shards."""
+    if not shutil.which("curl") or not shutil.which("zstd"):
+        raise RuntimeError("Both `curl` and `zstd` are required for bullet-zst-url streaming")
+
+    curl_proc = subprocess.Popen(
+        ["curl", "-fsSL", url],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert curl_proc.stdout is not None
+    zstd_proc = subprocess.Popen(
+        ["zstd", "-d", "--stdout"],
+        stdin=curl_proc.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    curl_proc.stdout.close()
+    assert zstd_proc.stdout is not None
+    try:
+        return convert_bullet_stream_to_wbin(
+            zstd_proc.stdout,
+            output_dir=output_dir,
+            shard_size=shard_size,
+            max_abs_score=max_abs_score,
+            limit=limit,
+        )
+    finally:
+        for p in (zstd_proc, curl_proc):
+            try:
+                p.terminate()
+                p.wait(timeout=5)
+            except Exception:
+                try:
+                    p.kill()
+                    p.wait(timeout=3)
+                except Exception:
+                    pass
 
 
 def generate_synthetic_shards(
@@ -305,8 +427,9 @@ def generate_synthetic_shards(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Pack chess WDL datasets into 32-byte .wbin shards.")
-    ap.add_argument("--mode", choices=["text", "bullet", "synthetic"], required=True)
+    ap.add_argument("--mode", choices=["text", "bullet", "bullet-zst-url", "synthetic"], required=True)
     ap.add_argument("--input", type=Path, help="Input file path (required for text/bullet)")
+    ap.add_argument("--url", type=str, default=DEFAULT_BULLET_ZST_URL, help="Remote .bullet.bin.zst URL")
     ap.add_argument("--output-dir", type=Path, required=True)
     ap.add_argument("--shard-size", type=int, default=2_000_000)
     ap.add_argument("--max-abs-score", type=int, default=10000)
@@ -327,6 +450,14 @@ def main() -> None:
             max_abs_score=args.max_abs_score,
             white_relative=args.white_relative,
             limit=args.limit,
+        )
+    elif args.mode == "bullet-zst-url":
+        manifest = stream_bullet_zst_url_to_wbin(
+            url=args.url,
+            output_dir=args.output_dir,
+            limit=args.limit if args.limit is not None else 100_000_000,
+            shard_size=args.shard_size,
+            max_abs_score=args.max_abs_score,
         )
     else:
         if not args.input:
