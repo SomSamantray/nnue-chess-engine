@@ -10,13 +10,17 @@ endif
 
 BUILD_DIR := build
 CORE_SRCS := src/bitboard.cpp src/position.cpp src/movegen.cpp
+ENGINE_SRCS := $(CORE_SRCS) src/nnue.cpp src/eval.cpp src/search.cpp src/uci.cpp
 
-.PHONY: all release test-perft clean
+.PHONY: all release test-perft test-uci test-sanitizers test clean
 
 all: release
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
+
+$(BUILD_DIR)/nnue-chess: $(ENGINE_SRCS) src/main.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS_RELEASE) $(ENGINE_SRCS) src/main.cpp -o $@
 
 $(BUILD_DIR)/test_perft: $(CORE_SRCS) tests/test_perft.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS_RELEASE) $(CORE_SRCS) tests/test_perft.cpp -o $@
@@ -24,11 +28,25 @@ $(BUILD_DIR)/test_perft: $(CORE_SRCS) tests/test_perft.cpp | $(BUILD_DIR)
 $(BUILD_DIR)/test_perft_san: $(CORE_SRCS) tests/test_perft.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS_SAN) $(CORE_SRCS) tests/test_perft.cpp -o $@
 
-release: $(BUILD_DIR)/test_perft
+$(BUILD_DIR)/test_uci_and_nnue: $(ENGINE_SRCS) tests/test_uci_and_nnue.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS_RELEASE) $(ENGINE_SRCS) tests/test_uci_and_nnue.cpp -o $@
 
-test-perft: $(BUILD_DIR)/test_perft $(BUILD_DIR)/test_perft_san
+$(BUILD_DIR)/test_uci_and_nnue_san: $(ENGINE_SRCS) tests/test_uci_and_nnue.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS_SAN) $(ENGINE_SRCS) tests/test_uci_and_nnue.cpp -o $@
+
+release: $(BUILD_DIR)/nnue-chess
+
+test-perft: $(BUILD_DIR)/test_perft
 	./$(BUILD_DIR)/test_perft
+
+test-uci: $(BUILD_DIR)/test_uci_and_nnue
+	./$(BUILD_DIR)/test_uci_and_nnue
+
+test-sanitizers: $(BUILD_DIR)/test_perft_san $(BUILD_DIR)/test_uci_and_nnue_san
 	./$(BUILD_DIR)/test_perft_san
+	./$(BUILD_DIR)/test_uci_and_nnue_san
+
+test: release test-perft test-uci test-sanitizers
 
 clean:
 	rm -rf $(BUILD_DIR)
