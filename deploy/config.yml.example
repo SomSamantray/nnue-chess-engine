@@ -1,0 +1,81 @@
+# Hardened lichess-bot configuration template for NNUE-Chess (R8).
+# Copy or render via deploy/run_bot.sh — NEVER commit a real token to git.
+# Required Lichess OAuth token scope: `bot:play` ONLY.
+
+token: "__LICHESS_BOT_TOKEN__"
+url: "https://lichess.org/"
+
+engine:
+  dir: "__ENGINE_DIR__"
+  name: "nnue-chess"
+  protocol: "uci"
+  ponder: false
+  polyglot:
+    enabled: false          # Set true + provide a public .bin book path for opening variety
+    book:
+      standard:
+        - "__POLYGLOT_BOOK__"
+    min_weight: 1
+    selection: "weighted_random"
+    max_depth: 12
+  uci_options:
+    Hash: 128               # Bounded to fit lightweight VPS RAM safely
+    EvalFile: "__EVAL_FILE__"
+  silence_stderr: false
+
+abort_time: 20
+fake_think_time: false
+rate_limiting_delay: 0
+move_overhead: 150          # Safety margin (ms) against network latency & flagging
+
+correspondence:
+  move_time: 60
+  checkin_period: 600
+  disconnect_time: 300
+  ponder: false
+
+challenge:
+  concurrency: 1            # Single-threaded engine + 1 game at a time protects VPS CPU/RAM
+  sort_by: "best"
+  preference: "none"
+  accept_bot: true
+  only_bot: false
+  max_increment: 30
+  min_increment: 0
+  max_base: 1800
+  min_base: 180
+  max_days: 14
+  min_days: 1
+  variants:
+    - standard              # Decline Chess960, Crazyhouse, Antichess, etc.
+  time_controls:
+    - blitz
+    - rapid
+  modes:
+    - casual
+    - rated
+  from_position: false      # Decline custom-FEN challenges (R1 standard FIDE only)
+
+greeting:
+  hello: "Good luck! Playing NNUE-Chess (from-scratch C++20 + PyTorch NNUE)."
+  goodbye: "Good game!"
+  hello_spectators: "Welcome! Watching NNUE-Chess."
+  goodbye_spectators: "Thanks for watching!"
+
+matchmaking:
+  allow_matchmaking: false  # Set true during 100-game live bot validation streak
+  allow_during_games: false
+  challenge_variant: "standard"
+  challenge_timeout: 30
+  challenge_initial_time:
+    - 180
+    - 300
+  challenge_increment:
+    - 2
+    - 3
+  challenge_mode: "rated"
+  opponent_min_rating: 2000
+  opponent_max_rating: 3000
+  opponent_rating_difference: 400
+  rating_preference: "none"
+  challenge_filter: "none"

@@ -104,6 +104,13 @@ class UCIProcess:
         except Exception:
             self.proc.kill()
             self.proc.wait(timeout=3)
+        finally:
+            for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
 
 
 def play_single_game(
