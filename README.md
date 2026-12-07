@@ -13,6 +13,17 @@ An original, from-scratch **C++20 NNUE + Alpha-Beta UCI Chess Engine**, **PyTorc
 | **Verification & Tuning** | `eval/` | Baseline-first calibrated Elo gauntlet (`fastchess`/`cutechess-cli` wrapper + zero-dependency Python UCI runner) with 95% CI R7 gating (≥2600 CCRL over ≥400 host-matched games) and conditional SPSA search tuner |
 | **Lichess Bot Deployment** | `deploy/` | Hardened `lichess-bot` config template (standard FIDE Blitz/Rapid only, `concurrency: 1`, `from_position: false`, optional public Polyglot book), `0600` runtime env-token launcher, and multi-stage Dockerfile |
 
+## Trained Weights & Benchmarks (`weights/best.nnue`)
+
+Pre-trained quantized NNUE weights and full training checkpoints are included in [`weights/`](weights/):
+
+- **Hardware & Runtime:** Single Google Colab **Tesla T4** (`float16`, `batch_size=16384`, cosine LR `1e-3 → 1e-5`), **60 epochs** in **2h 11m** (`7,858.1s`, `~735k pos/s`, **5.76B** position-steps)
+- **Dataset:** **100,000,000** real Stockfish/Leela WDL positions (`96M` train / `4M` val) streamed from `linrock/bullet-training-data`
+- **Loss Convergence:** `train_loss` `0.019470 → 0.012578`; `val_loss` `0.018780 → 0.012930` (best at Epoch 59, exported to `weights/best.nnue`, `771 KB`)
+- **Cross-Platform Parity:** **0-cp bit-exact parity** verified between Python `quantized_eval_fen`, x86_64 AVX2 C++, and Apple Silicon ARM NEON C++ (`Startpos: +84`, `White +Q: +3829`, `Black +Q: -3650`, `Kiwipete: -162`)
+- **Smoke Match vs. PeSTO HCE (`40ms/move`, 20 games):** **12W – 8D – 0L** (`80.0%`, **`+240.8 Elo`** over PeSTO HCE, `0` crashes, `0` forfeits)
+- **Artifacts Included:** `weights/best.nnue`, `weights/nnue_checkpoints.zip` (includes `latest_checkpoint.pt` for resuming training), `weights/training_summary.json`, `weights/train.log`, and `weights/match_vs_hce.json`
+
 ## 1. Local Build and Verification
 
 ```bash

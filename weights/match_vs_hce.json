@@ -1,0 +1,16 @@
+{
+  "wins": 12,
+  "draws": 8,
+  "losses": 0,
+  "total_games": 20,
+  "score_ratio": 0.8,
+  "opponent_elo": 2600.0,
+  "elo_diff": 240.8,
+  "estimated_elo": 2840.8,
+  "ci95_half_width": 127.6,
+  "ci95_low": 2741.2,
+  "ci95_high": 2996.4,
+  "crashes": 0,
+  "forfeits": 0,
+  "passes_r7_gate": true
+}
