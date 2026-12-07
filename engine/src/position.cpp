@@ -109,19 +109,21 @@ void Position::clear() {
 }
 
 void Position::put_piece(Piece p, Square s) {
+    if (p >= NO_PIECE) return;
     Bitboard b = sq_bb(s);
     board_[s] = p;
-    by_color_[static_cast<uint8_t>(piece_color(p))] |= b;
-    by_type_[static_cast<uint8_t>(piece_type(p))] |= b;
+    by_color_[static_cast<uint8_t>(p) / 6U] |= b;
+    by_type_[static_cast<uint8_t>(p) % 6U] |= b;
     hash_ ^= Z_PIECE[static_cast<uint8_t>(p)][s];
 }
 
 void Position::remove_piece(Square s) {
     Piece p = board_[s];
+    if (p >= NO_PIECE) return;
     Bitboard b = sq_bb(s);
     board_[s] = NO_PIECE;
-    by_color_[static_cast<uint8_t>(piece_color(p))] &= ~b;
-    by_type_[static_cast<uint8_t>(piece_type(p))] &= ~b;
+    by_color_[static_cast<uint8_t>(p) / 6U] &= ~b;
+    by_type_[static_cast<uint8_t>(p) % 6U] &= ~b;
     hash_ ^= Z_PIECE[static_cast<uint8_t>(p)][s];
 }
 
