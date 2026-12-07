@@ -1,0 +1,28 @@
+# Build artifacts
+engine/build/
+*.o
+*.out
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Datasets, checkpoints, and temporary runs
+*.wbin
+*.data
+*.epd.tmp
+*.pt
+*.pt.tmp
+*.part
+run_out/
+shards/
+
+# Secrets and live deployment configs (NEVER commit tokens)
+.env
+.env.*
+deploy/config.yml
+config.yml
+*.secret

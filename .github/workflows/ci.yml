@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python test dependencies (CPU PyTorch + NumPy)
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch numpy
+
+      - name: Build C++20 engine (Release + Perft + UCI + ASan/UBSan)
+        run: |
+          make -C engine clean release test-perft test-uci test-sanitizers CXX=g++
+
+      - name: Run WDL binary shard pipeline tests
+        run: python3 -m unittest discover -s data/tests -v
+
+      - name: Run PyTorch smoke train, resume, and 0-cp C++ parity test
+        run: python3 -m unittest discover -s train/tests -v
+
+      - name: Run Elo gauntlet, SPSA, and live UCI match smoke tests
+        run: python3 -m unittest discover -s eval/tests -v
+
+      - name: Validate hardened Lichess bot deployment script
+        run: |
+          bash -n deploy/run_bot.sh
+          LICHESS_BOT_TOKEN="ci_dummy_token" bash deploy/run_bot.sh --check
