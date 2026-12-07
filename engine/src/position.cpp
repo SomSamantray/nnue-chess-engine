@@ -133,7 +133,9 @@ uint64_t Position::compute_hash_from_scratch() const {
         }
     }
     h ^= Z_CASTLING[castling_];
-    if (ep_sq_ != NO_SQ) h ^= Z_EP[file_of(ep_sq_)];
+    if (ep_sq_ != NO_SQ && (bb::pawn_attacks(~stm_, ep_sq_) & pieces(stm_, PAWN))) {
+        h ^= Z_EP[file_of(ep_sq_)];
+    }
     if (stm_ == BLACK) h ^= Z_SIDE;
     return h;
 }
@@ -178,9 +180,20 @@ bool Position::set_fen(std::string_view fen) {
     }
     if (rank != 0 || file != 8) return false;
 
-    // Must have exactly one king per side.
+    // Must have exactly one king per side and FIDE-bounded piece counts (prevents >256 pseudo-legal moves).
     if (popcount(tmp.pieces(WHITE, KING)) != 1 || popcount(tmp.pieces(BLACK, KING)) != 1) {
         return false;
+    }
+    for (int ci = 0; ci < 2; ++ci) {
+        Color c = static_cast<Color>(ci);
+        int total = popcount(tmp.pieces(c));
+        int pawns = popcount(tmp.pieces(c, PAWN));
+        if (total > 16 || pawns > 8) return false;
+        int extra_promo = std::max(0, popcount(tmp.pieces(c, QUEEN)) - 1) +
+                          std::max(0, popcount(tmp.pieces(c, ROOK)) - 2) +
+                          std::max(0, popcount(tmp.pieces(c, BISHOP)) - 2) +
+                          std::max(0, popcount(tmp.pieces(c, KNIGHT)) - 2);
+        if (extra_promo > 8 - pawns) return false;
     }
 
     // 2. Side to move
@@ -192,27 +205,45 @@ bool Position::set_fen(std::string_view fen) {
         return false;
     }
 
-    // 3. Castling rights
+    // 3. Castling rights (validate matching king and rook placement)
     if (fields[2] != "-") {
         for (char ch : fields[2]) {
             switch (ch) {
-                case 'K': tmp.castling_ |= WK_CASTLE; break;
-                case 'Q': tmp.castling_ |= WQ_CASTLE; break;
-                case 'k': tmp.castling_ |= BK_CASTLE; break;
-                case 'q': tmp.castling_ |= BQ_CASTLE; break;
-                default: return false;
+                case 'K':
+                    if (tmp.board_[4] != W_KING || tmp.board_[7] != W_ROOK) return false;
+                    tmp.castling_ |= WK_CASTLE;
+                    break;
+                case 'Q':
+                    if (tmp.board_[4] != W_KING || tmp.board_[0] != W_ROOK) return false;
+                    tmp.castling_ |= WQ_CASTLE;
+                    break;
+                case 'k':
+                    if (tmp.board_[60] != B_KING || tmp.board_[63] != B_ROOK) return false;
+                    tmp.castling_ |= BK_CASTLE;
+                    break;
+                case 'q':
+                    if (tmp.board_[60] != B_KING || tmp.board_[56] != B_ROOK) return false;
+                    tmp.castling_ |= BQ_CASTLE;
+                    break;
+                default:
+                    return false;
             }
         }
     }
 
-    // 4. En passant square
+    // 4. En passant square (must be empty with enemy pawn behind it)
     if (fields[3] != "-") {
         if (fields[3].size() != 2) return false;
         char fc = fields[3][0], rc = fields[3][1];
         if (fc < 'a' || fc > 'h' || (rc != '3' && rc != '6')) return false;
         if (tmp.stm_ == WHITE && rc != '6') return false;
         if (tmp.stm_ == BLACK && rc != '3') return false;
-        tmp.ep_sq_ = make_square(fc - 'a', rc - '1');
+        Square ep = make_square(fc - 'a', rc - '1');
+        Square cap_sq = static_cast<Square>(tmp.stm_ == WHITE ? ep - 8 : ep + 8);
+        if (tmp.board_[ep] != NO_PIECE || tmp.board_[cap_sq] != make_piece(~tmp.stm_, PAWN)) {
+            return false;
+        }
+        tmp.ep_sq_ = ep;
     }
 
     // 5. Halfmove clock (optional)
@@ -304,8 +335,10 @@ void Position::make_move(Move m, DirtyList* dirty) {
     Piece moving = board_[from];
     Piece captured = NO_PIECE;
 
-    // Clear old EP and castling from hash
-    if (ep_sq_ != NO_SQ) hash_ ^= Z_EP[file_of(ep_sq_)];
+    // Clear old EP (if previously hashed) and castling from hash
+    if (ep_sq_ != NO_SQ && (bb::pawn_attacks(them, ep_sq_) & pieces(us, PAWN))) {
+        hash_ ^= Z_EP[file_of(ep_sq_)];
+    }
     hash_ ^= Z_CASTLING[castling_];
 
     ep_sq_ = NO_SQ;
@@ -340,7 +373,9 @@ void Position::make_move(Move m, DirtyList* dirty) {
             halfmove_clock_ = 0;
             if (flag == FLAG_DOUBLE_PUSH) {
                 ep_sq_ = static_cast<Square>(us == WHITE ? from + 8 : from - 8);
-                hash_ ^= Z_EP[file_of(ep_sq_)];
+                if (bb::pawn_attacks(us, ep_sq_) & pieces(them, PAWN)) {
+                    hash_ ^= Z_EP[file_of(ep_sq_)];
+                }
             }
         }
     }
@@ -436,7 +471,9 @@ void Position::make_null_move() {
     history_.push_back(undo);
 
     if (ep_sq_ != NO_SQ) {
-        hash_ ^= Z_EP[file_of(ep_sq_)];
+        if (bb::pawn_attacks(~stm_, ep_sq_) & pieces(stm_, PAWN)) {
+            hash_ ^= Z_EP[file_of(ep_sq_)];
+        }
         ep_sq_ = NO_SQ;
     }
     ++halfmove_clock_;
@@ -457,11 +494,16 @@ void Position::unmake_null_move() {
 bool Position::is_repetition(int search_ply) const {
     int limit = std::min(halfmove_clock_, static_cast<int>(history_.size()));
     int count = 0;
-    int idx = static_cast<int>(history_.size()) - 2;
+    int last = static_cast<int>(history_.size()) - 1;
+    int idx = last - 1;
     int dist = 2;
     while (dist <= limit && idx >= 0) {
+        // Stop before crossing any null-move boundary inside the search tree.
+        if (history_[static_cast<size_t>(idx + 1)].move == MOVE_NONE ||
+            history_[static_cast<size_t>(idx)].move == MOVE_NONE) {
+            break;
+        }
         if (history_[static_cast<size_t>(idx)].hash == hash_) {
-            // Inside search tree: twofold repetition is already a draw; before search root: require threefold.
             if (dist <= search_ply) return true;
             ++count;
             if (count >= 2) return true;

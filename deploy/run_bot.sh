@@ -40,15 +40,24 @@ if [ "$EVAL_FILE" != "<empty>" ] && [ ! -f "$EVAL_FILE" ]; then
   exit 1
 fi
 
+POLYGLOT_ENABLED="false"
+if [ -n "$POLYGLOT_BOOK" ]; then
+  if [ ! -f "$POLYGLOT_BOOK" ]; then
+    echo "ERROR: Configured POLYGLOT_BOOK does not exist: $POLYGLOT_BOOK" >&2
+    exit 1
+  fi
+  POLYGLOT_ENABLED="true"
+fi
+
 RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nnue-lichess-XXXXXX")"
 chmod 700 "$RUNTIME_DIR"
 cleanup() { rm -rf "$RUNTIME_DIR"; }
 trap cleanup EXIT
 
 RUNTIME_CFG="$RUNTIME_DIR/config.yml"
-python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" <<'PY'
+python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" <<'PY'
 import os, sys
-template_path, out_path, engine_dir, eval_file, book = sys.argv[1:6]
+template_path, out_path, engine_dir, eval_file, book, poly_enabled = sys.argv[1:7]
 token = os.environ["LICHESS_BOT_TOKEN"]
 text = open(template_path, "r", encoding="utf-8").read()
 text = (
@@ -56,6 +65,7 @@ text = (
         .replace("__ENGINE_DIR__", engine_dir)
         .replace("__EVAL_FILE__", eval_file)
         .replace("__POLYGLOT_BOOK__", book)
+        .replace("__POLYGLOT_ENABLED__", poly_enabled)
 )
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -68,6 +78,7 @@ if [ "$CHECK_ONLY" = true ]; then
 import sys
 cfg = open(sys.argv[1], "r", encoding="utf-8").read()
 assert "__LICHESS_BOT_TOKEN__" not in cfg, "Token placeholder was not substituted"
+assert "__POLYGLOT_ENABLED__" not in cfg, "Polyglot toggle was not substituted"
 assert "concurrency: 1" in cfg, "concurrency cap missing"
 assert "from_position: false" in cfg, "from_position guard missing"
 assert "- standard" in cfg, "standard variant restriction missing"
@@ -82,4 +93,14 @@ if [ ! -f "$LICHESS_BOT_DIR/lichess-bot.py" ]; then
   exit 1
 fi
 
-exec python3 "$LICHESS_BOT_DIR/lichess-bot.py" --config "$RUNTIME_CFG"
+# Run as a foreground child with signal forwarding so EXIT trap always deletes the token config.
+child=""
+forward_signal() {
+  if [ -n "$child" ]; then
+    kill -TERM "$child" 2>/dev/null || true
+  fi
+}
+trap forward_signal INT TERM
+python3 "$LICHESS_BOT_DIR/lichess-bot.py" --config "$RUNTIME_CFG" &
+child=$!
+wait "$child"

@@ -2,8 +2,8 @@
 
 Supported input formats:
   1. `text`:  `<FEN> | <score_cp> | <wdl>` (standard Viridithas / bullet / text format)
-              where wdl is `0.0`/`0.5`/`1.0` or `0`/`1`/`2` from White's or STM's perspective
-              (controlled via `--white-relative`, default STM-relative).
+              where wdl is `0.0`/`0.5`/`1.0` (or `[0.0]`/`[0.5]`/`[1.0]`, `1/2-1/2`, `0`/`1`)
+              from side-to-move's perspective (or White's with `--white-relative`).
   2. `bullet`: Bullet 32-byte binary format (STM-normalized `ChessBoard` records).
   3. `synthetic`: Deterministic synthetic WDL shards for fast local/CI smoke tests.
 """

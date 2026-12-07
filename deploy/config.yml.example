@@ -11,7 +11,7 @@ engine:
   protocol: "uci"
   ponder: false
   polyglot:
-    enabled: false          # Set true + provide a public .bin book path for opening variety
+    enabled: __POLYGLOT_ENABLED__  # Auto-enabled by deploy/run_bot.sh when POLYGLOT_BOOK is provided
     book:
       standard:
         - "__POLYGLOT_BOOK__"

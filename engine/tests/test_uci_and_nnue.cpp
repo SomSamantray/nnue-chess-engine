@@ -5,11 +5,13 @@
 #include "../src/search.hpp"
 #include "../src/uci.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace nnue_chess;
@@ -153,7 +155,7 @@ int main() {
         std::cout << "PASS: incremental NNUE accumulator parity (300 steps)\n";
     }
 
-    // 3. Tactical mate-in-1 and mate-in-2 search verification
+    // 3. Tactical mate-in-1 and qsearch-in-check mate-in-2 verification
     {
         Position pos;
         // White to move: Qxf7#
@@ -167,11 +169,34 @@ int main() {
             std::cerr << "FAIL: missed mate in 1, played " << move_to_uci(res.best_move) << "\n";
             return 1;
         }
-        std::cout << "PASS: tactical mate-in-1 check\n";
+        // Forced capture-check mate in 2 via qsearch: 1. Rxe8+ Rxe8 2. Rxe8#
+        pos.set_fen("3rr1k1/5ppp/8/8/8/Q7/qq2RPPP/4R1K1 w - - 0 1");
+        lim.max_depth = 1;
+        res = searcher.search(pos, empty_net, lim, false);
+        if (move_to_uci(res.best_move) != "e2e8") {
+            std::cerr << "FAIL: missed qsearch-in-check mate in 2, played "
+                      << move_to_uci(res.best_move) << "\n";
+            return 1;
+        }
+        std::cout << "PASS: tactical mate-in-1 and qsearch-in-check mate-in-2\n";
     }
 
-    // 4. Hardened UCI fuzzing: malformed inputs, out-of-range Hash, 400-ply history, Blitz time pressure
+    // 4. Hardened UCI fuzzing: malformed castling/EP/piece-count FENs, async stop, wtime 0, 400-ply history
     {
+        // Malformed castling (no rook), malformed EP (no enemy pawn), and >16 piece overflow must be rejected
+        const char* bad_fens[] = {
+            "4k3/8/8/8/8/8/8/4K3 w K - 0 1",
+            "4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1",
+            "krQQQQQQ/pp5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1",
+        };
+        for (const char* bf : bad_fens) {
+            Position p;
+            if (p.set_fen(bf)) {
+                std::cerr << "FAIL: dangerous malformed FEN accepted: " << bf << "\n";
+                return 1;
+            }
+        }
+
         UCIEngine uci;
         std::ostringstream out;
         uci.process_command("uci", out);
@@ -197,16 +222,43 @@ int main() {
             return 1;
         }
 
+        // Non-blocking `go infinite` + `stop`
+        out.str("");
+        uci.process_command("position startpos", out);
+        uci.process_command("go infinite", out);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        uci.process_command("stop", out);
+        uci.wait_for_search();
+        if (out.str().find("bestmove ") == std::string::npos) {
+            std::cerr << "FAIL: go infinite + stop did not return bestmove\n";
+            return 1;
+        }
+
+        // Emergency zero-clock `go wtime 0` must terminate quickly (not untimed depth 8)
+        out.str("");
+        auto t0 = std::chrono::steady_clock::now();
+        uci.process_command("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", out);
+        uci.process_command("go wtime 0 btime 5000", out);
+        uci.wait_for_search();
+        auto dt = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - t0)
+                      .count();
+        if (out.str().find("bestmove ") == std::string::npos || dt > 500) {
+            std::cerr << "FAIL: wtime 0 took too long or missed bestmove (dt=" << dt << "ms)\n";
+            return 1;
+        }
+
         // Tight Blitz clock (<5s remaining)
         out.str("");
         uci.process_command("position startpos moves e2e4 c7c5 g1f3 d7d6", out);
         uci.process_command("go wtime 2500 btime 2500 winc 0 binc 0", out);
+        uci.wait_for_search();
         std::string resp = out.str();
         if (resp.find("bestmove ") == std::string::npos || resp.find("bestmove 0000") != std::string::npos) {
             std::cerr << "FAIL: invalid bestmove under tight Blitz clock: " << resp << "\n";
             return 1;
         }
-        std::cout << "PASS: hardened UCI fuzzing, 400-ply history, and tight Blitz clock\n";
+        std::cout << "PASS: hardened UCI fuzzing, async stop, wtime 0, 400-ply history, and tight Blitz clock\n";
     }
 
     return 0;

@@ -178,12 +178,20 @@ def main() -> None:
     if args.evalfile:
         opts_a["EvalFile"] = str(args.evalfile)
     opts_b = {"Hash": "32"}
+    if args.opponent is not None:
+        opts_b.update({
+            "Threads": "1",
+            "UCI_LimitStrength": "true",
+            "UCI_Elo": str(args.opponent_elo),
+        })
 
-    fens = [
+    base_fens = [
         line.strip()
         for line in args.openings.read_text(encoding="utf-8").splitlines()
         if line.strip()
-    ][: max(1, args.games // 2)]
+    ]
+    pairs_needed = max(1, args.games // 2)
+    fens = [base_fens[i % len(base_fens)] for i in range(pairs_needed)]
 
     summary = run_match(
         UCIPlayerConfig(binary=args.engine, options=opts_a, movetime_ms=args.movetime_ms),

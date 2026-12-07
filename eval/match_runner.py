@@ -97,6 +97,9 @@ class UCIProcess:
                 best = parts[1] if len(parts) >= 2 else "0000"
         return best, last_score
 
+    def is_alive(self) -> bool:
+        return self.proc.poll() is None
+
     def close(self) -> None:
         try:
             self._send("quit")
@@ -121,8 +124,15 @@ def play_single_game(
     adjudicate_cp: int = 1200,
 ) -> Tuple[int, bool]:
     """Play one game. Returns (result_for_white: +1/0/-1, crashed: bool)."""
-    white.new_game()
-    black.new_game()
+    try:
+        white.new_game()
+    except Exception:
+        return -1, True
+    try:
+        black.new_game()
+    except Exception:
+        return 1, True
+
     moves: List[str] = []
     stm_white = True
     if start_fen:
@@ -132,6 +142,7 @@ def play_single_game(
 
     adjudicate_streak = 0
     adjudicate_side = 0
+    prev_score: Optional[int] = None
 
     for _ in range(max_plies):
         player = white if stm_white else black
@@ -141,8 +152,12 @@ def play_single_game(
             return (-1 if stm_white else 1), True
 
         if best == "0000" or len(best) < 4:
-            # No legal move available (checkmate or stalemate); infer from last mate score
-            if score is not None and score <= -20000:
+            # Side to move has no legal move: checkmate if mated score reported (mate 0 / <= -20000)
+            # or if the previous ply announced a forced mate (>= 20000).
+            is_mated = (score is not None and score <= -20000) or (
+                score is None and prev_score is not None and prev_score >= 20000
+            )
+            if is_mated:
                 return (-1 if stm_white else 1), False
             return 0, False
 
@@ -159,6 +174,7 @@ def play_single_game(
         else:
             adjudicate_streak = 0
 
+        prev_score = score
         stm_white = not stm_white
 
     return 0, False
@@ -177,6 +193,12 @@ def run_match(
     try:
         for fen in openings:
             for swap in (False, True):
+                if not pa.is_alive():
+                    pa.close()
+                    pa = UCIProcess(player_a)
+                if not pb.is_alive():
+                    pb.close()
+                    pb = UCIProcess(player_b)
                 w_proc, b_proc = (pb, pa) if swap else (pa, pb)
                 res_w, crashed = play_single_game(w_proc, b_proc, start_fen=fen, max_plies=max_plies)
                 summary.games_played += 1

@@ -1,5 +1,6 @@
 # Multi-stage Dockerfile for running NNUE-Chess via lichess-bot on a CPU VPS.
-FROM gcc:13-bookworm AS builder
+# Match GCC 12 with Debian 12 Bookworm's runtime libstdc++6 ABI.
+FROM gcc:12-bookworm AS builder
 
 WORKDIR /src
 COPY engine ./engine

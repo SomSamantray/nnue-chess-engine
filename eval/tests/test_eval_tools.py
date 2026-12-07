@@ -15,7 +15,7 @@ if str(EVAL_DIR) not in sys.path:
     sys.path.insert(0, str(EVAL_DIR))
 
 from gauntlet import build_fastchess_command, compute_elo_and_ci
-from match_runner import UCIPlayerConfig, run_match
+from match_runner import UCIPlayerConfig, UCIProcess, play_single_game, run_match
 from tune_spsa import DEFAULT_SPECS, spsa_perturb, spsa_update
 
 
@@ -40,13 +40,14 @@ class TestEvalTools(unittest.TestCase):
     def test_spsa_step_bounds(self) -> None:
         rng = random.Random(42)
         theta = {k: s.default for k, s in DEFAULT_SPECS.items()}
-        tp, tm, signs = spsa_perturb(theta, DEFAULT_SPECS, iteration=0, rng=rng)
-        updated = spsa_update(theta, DEFAULT_SPECS, signs, net_score_plus_minus=0.5, iteration=0)
+        tp, tm, signs = spsa_perturb(theta, DEFAULT_SPECS, iteration=5, rng=rng)
+        updated = spsa_update(theta, DEFAULT_SPECS, signs, net_score_plus_minus=0.5, iteration=5)
         for name, spec in DEFAULT_SPECS.items():
             self.assertGreaterEqual(tp[name], spec.min_val)
             self.assertLessEqual(tp[name], spec.max_val)
             self.assertGreaterEqual(tm[name], spec.min_val)
             self.assertLessEqual(tm[name], spec.max_val)
+            self.assertNotEqual(int(round(tp[name])), int(round(tm[name])))
             self.assertGreaterEqual(updated[name], spec.min_val)
             self.assertLessEqual(updated[name], spec.max_val)
 
@@ -76,6 +77,20 @@ class TestEvalTools(unittest.TestCase):
         self.assertEqual(summary.games_played, 2)
         self.assertEqual(summary.crashes, 0)
         self.assertEqual(summary.forfeits, 0)
+
+    def test_checkmate_scored_as_win_not_draw(self) -> None:
+        self.assertTrue(ENGINE_BIN.exists(), f"Missing compiled binary at {ENGINE_BIN}")
+        cfg = UCIPlayerConfig(binary=ENGINE_BIN, options={"Hash": "16"}, movetime_ms=40)
+        pw = UCIProcess(cfg)
+        pb = UCIProcess(cfg)
+        try:
+            # Forced mate in 1 for White: Qg7#
+            res_w, crashed = play_single_game(pw, pb, start_fen="7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", max_plies=10)
+            self.assertFalse(crashed)
+            self.assertEqual(res_w, 1)
+        finally:
+            pw.close()
+            pb.close()
 
 
 if __name__ == "__main__":

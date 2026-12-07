@@ -11,6 +11,8 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <mutex>
+#include <ostream>
 
 namespace nnue_chess {
 
@@ -30,6 +32,7 @@ struct SearchLimits {
     int64_t time_ms = 0;          // remaining clock for side to move
     int64_t inc_ms = 0;           // increment for side to move
     int moves_to_go = 0;
+    bool has_clock = false;
     bool infinite = false;
 };
 
@@ -53,7 +56,8 @@ public:
     const SearchParams& params() const { return params_; }
 
     SearchResult search(Position& pos, const NNUENetwork& net, const SearchLimits& limits,
-                        bool print_uci_info = true);
+                        bool print_uci_info = true, std::ostream* out = nullptr,
+                        std::mutex* out_mtx = nullptr);
 
 private:
     int alphabeta(Position& pos, const NNUENetwork& net, int depth, int ply,

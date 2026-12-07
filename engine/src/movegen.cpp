@@ -4,17 +4,21 @@ namespace nnue_chess {
 
 namespace {
 
-inline void add_promotions(Move*& out, Square from, Square to, bool is_cap) {
+inline void push_move(Move*& out, Move* end, Move m) {
+    if (out < end) *out++ = m;
+}
+
+inline void add_promotions(Move*& out, Move* end, Square from, Square to, bool is_cap) {
     if (is_cap) {
-        *out++ = make_move(from, to, FLAG_CAP_PROMO_Q);
-        *out++ = make_move(from, to, FLAG_CAP_PROMO_R);
-        *out++ = make_move(from, to, FLAG_CAP_PROMO_B);
-        *out++ = make_move(from, to, FLAG_CAP_PROMO_N);
+        push_move(out, end, make_move(from, to, FLAG_CAP_PROMO_Q));
+        push_move(out, end, make_move(from, to, FLAG_CAP_PROMO_R));
+        push_move(out, end, make_move(from, to, FLAG_CAP_PROMO_B));
+        push_move(out, end, make_move(from, to, FLAG_CAP_PROMO_N));
     } else {
-        *out++ = make_move(from, to, FLAG_PROMO_Q);
-        *out++ = make_move(from, to, FLAG_PROMO_R);
-        *out++ = make_move(from, to, FLAG_PROMO_B);
-        *out++ = make_move(from, to, FLAG_PROMO_N);
+        push_move(out, end, make_move(from, to, FLAG_PROMO_Q));
+        push_move(out, end, make_move(from, to, FLAG_PROMO_R));
+        push_move(out, end, make_move(from, to, FLAG_PROMO_B));
+        push_move(out, end, make_move(from, to, FLAG_PROMO_N));
     }
 }
 
@@ -22,6 +26,7 @@ inline void add_promotions(Move*& out, Square from, Square to, bool is_cap) {
 
 int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
     Move* out = list;
+    Move* end = list + MAX_MOVES;
     Color us = pos.side_to_move();
     Color them = ~us;
     Bitboard own = pos.pieces(us);
@@ -35,58 +40,55 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
         Bitboard promo_pawns = pawns & RANK_7;
         Bitboard normal_pawns = pawns & ~RANK_7;
 
-        // Quiet pushes (including quiet promotions even in captures_only? Include queen promos in captures_only for QSearch)
         Bitboard push1 = (normal_pawns << 8) & empty;
         if (!captures_only) {
             Bitboard b = push1;
             while (b) {
                 Square to = pop_lsb(b);
-                *out++ = make_move(static_cast<Square>(to - 8), to, FLAG_QUIET);
+                push_move(out, end, make_move(static_cast<Square>(to - 8), to, FLAG_QUIET));
             }
             Bitboard push2 = ((push1 & (RANK_2 << 8)) << 8) & empty;
             while (push2) {
                 Square to = pop_lsb(push2);
-                *out++ = make_move(static_cast<Square>(to - 16), to, FLAG_DOUBLE_PUSH);
+                push_move(out, end, make_move(static_cast<Square>(to - 16), to, FLAG_DOUBLE_PUSH));
             }
         }
         Bitboard promo_push = (promo_pawns << 8) & empty;
         while (promo_push) {
             Square to = pop_lsb(promo_push);
             if (captures_only) {
-                *out++ = make_move(static_cast<Square>(to - 8), to, FLAG_PROMO_Q);
+                push_move(out, end, make_move(static_cast<Square>(to - 8), to, FLAG_PROMO_Q));
             } else {
-                add_promotions(out, static_cast<Square>(to - 8), to, false);
+                add_promotions(out, end, static_cast<Square>(to - 8), to, false);
             }
         }
 
-        // Captures
         Bitboard cap_l = ((normal_pawns & ~FILE_A) << 7) & enemy;
         while (cap_l) {
             Square to = pop_lsb(cap_l);
-            *out++ = make_move(static_cast<Square>(to - 7), to, FLAG_CAPTURE);
+            push_move(out, end, make_move(static_cast<Square>(to - 7), to, FLAG_CAPTURE));
         }
         Bitboard cap_r = ((normal_pawns & ~FILE_H) << 9) & enemy;
         while (cap_r) {
             Square to = pop_lsb(cap_r);
-            *out++ = make_move(static_cast<Square>(to - 9), to, FLAG_CAPTURE);
+            push_move(out, end, make_move(static_cast<Square>(to - 9), to, FLAG_CAPTURE));
         }
         Bitboard pcap_l = ((promo_pawns & ~FILE_A) << 7) & enemy;
         while (pcap_l) {
             Square to = pop_lsb(pcap_l);
-            add_promotions(out, static_cast<Square>(to - 7), to, true);
+            add_promotions(out, end, static_cast<Square>(to - 7), to, true);
         }
         Bitboard pcap_r = ((promo_pawns & ~FILE_H) << 9) & enemy;
         while (pcap_r) {
             Square to = pop_lsb(pcap_r);
-            add_promotions(out, static_cast<Square>(to - 9), to, true);
+            add_promotions(out, end, static_cast<Square>(to - 9), to, true);
         }
 
-        // En passant
         if (pos.ep_square() != NO_SQ) {
             Bitboard ep_attackers = bb::pawn_attacks(BLACK, pos.ep_square()) & normal_pawns;
             while (ep_attackers) {
                 Square from = pop_lsb(ep_attackers);
-                *out++ = make_move(from, pos.ep_square(), FLAG_EP);
+                push_move(out, end, make_move(from, pos.ep_square(), FLAG_EP));
             }
         }
     } else {
@@ -98,50 +100,50 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
             Bitboard b = push1;
             while (b) {
                 Square to = pop_lsb(b);
-                *out++ = make_move(static_cast<Square>(to + 8), to, FLAG_QUIET);
+                push_move(out, end, make_move(static_cast<Square>(to + 8), to, FLAG_QUIET));
             }
             Bitboard push2 = ((push1 & (RANK_7 >> 8)) >> 8) & empty;
             while (push2) {
                 Square to = pop_lsb(push2);
-                *out++ = make_move(static_cast<Square>(to + 16), to, FLAG_DOUBLE_PUSH);
+                push_move(out, end, make_move(static_cast<Square>(to + 16), to, FLAG_DOUBLE_PUSH));
             }
         }
         Bitboard promo_push = (promo_pawns >> 8) & empty;
         while (promo_push) {
             Square to = pop_lsb(promo_push);
             if (captures_only) {
-                *out++ = make_move(static_cast<Square>(to + 8), to, FLAG_PROMO_Q);
+                push_move(out, end, make_move(static_cast<Square>(to + 8), to, FLAG_PROMO_Q));
             } else {
-                add_promotions(out, static_cast<Square>(to + 8), to, false);
+                add_promotions(out, end, static_cast<Square>(to + 8), to, false);
             }
         }
 
         Bitboard cap_l = ((normal_pawns & ~FILE_H) >> 7) & enemy;
         while (cap_l) {
             Square to = pop_lsb(cap_l);
-            *out++ = make_move(static_cast<Square>(to + 7), to, FLAG_CAPTURE);
+            push_move(out, end, make_move(static_cast<Square>(to + 7), to, FLAG_CAPTURE));
         }
         Bitboard cap_r = ((normal_pawns & ~FILE_A) >> 9) & enemy;
         while (cap_r) {
             Square to = pop_lsb(cap_r);
-            *out++ = make_move(static_cast<Square>(to + 9), to, FLAG_CAPTURE);
+            push_move(out, end, make_move(static_cast<Square>(to + 9), to, FLAG_CAPTURE));
         }
         Bitboard pcap_l = ((promo_pawns & ~FILE_H) >> 7) & enemy;
         while (pcap_l) {
             Square to = pop_lsb(pcap_l);
-            add_promotions(out, static_cast<Square>(to + 7), to, true);
+            add_promotions(out, end, static_cast<Square>(to + 7), to, true);
         }
         Bitboard pcap_r = ((promo_pawns & ~FILE_A) >> 9) & enemy;
         while (pcap_r) {
             Square to = pop_lsb(pcap_r);
-            add_promotions(out, static_cast<Square>(to + 9), to, true);
+            add_promotions(out, end, static_cast<Square>(to + 9), to, true);
         }
 
         if (pos.ep_square() != NO_SQ) {
             Bitboard ep_attackers = bb::pawn_attacks(WHITE, pos.ep_square()) & normal_pawns;
             while (ep_attackers) {
                 Square from = pop_lsb(ep_attackers);
-                *out++ = make_move(from, pos.ep_square(), FLAG_EP);
+                push_move(out, end, make_move(from, pos.ep_square(), FLAG_EP));
             }
         }
     }
@@ -155,7 +157,7 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
         Bitboard att = bb::knight_attacks(from) & target;
         while (att) {
             Square to = pop_lsb(att);
-            *out++ = make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET);
+            push_move(out, end, make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET));
         }
     }
 
@@ -166,7 +168,7 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
         Bitboard att = bb::bishop_attacks(from, occ) & target;
         while (att) {
             Square to = pop_lsb(att);
-            *out++ = make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET);
+            push_move(out, end, make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET));
         }
     }
 
@@ -177,7 +179,7 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
         Bitboard att = bb::rook_attacks(from, occ) & target;
         while (att) {
             Square to = pop_lsb(att);
-            *out++ = make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET);
+            push_move(out, end, make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET));
         }
     }
 
@@ -188,7 +190,7 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
         Bitboard att = bb::queen_attacks(from, occ) & target;
         while (att) {
             Square to = pop_lsb(att);
-            *out++ = make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET);
+            push_move(out, end, make_move(from, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET));
         }
     }
 
@@ -197,7 +199,7 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
     Bitboard katt = bb::king_attacks(ksq) & target;
     while (katt) {
         Square to = pop_lsb(katt);
-        *out++ = make_move(ksq, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET);
+        push_move(out, end, make_move(ksq, to, (enemy & sq_bb(to)) ? FLAG_CAPTURE : FLAG_QUIET));
     }
 
     // 7. Castling (checks empty path + non-attacked squares)
@@ -208,26 +210,26 @@ int generate_pseudo_legal(const Position& pos, Move* list, bool captures_only) {
                 !pos.is_square_attacked(4, BLACK) &&
                 !pos.is_square_attacked(5, BLACK) &&
                 !pos.is_square_attacked(6, BLACK)) {
-                *out++ = make_move(4, 6, FLAG_KCASTLE);
+                push_move(out, end, make_move(4, 6, FLAG_KCASTLE));
             }
             if ((cr & WQ_CASTLE) && !(occ & ((1ULL << 1) | (1ULL << 2) | (1ULL << 3))) &&
                 !pos.is_square_attacked(4, BLACK) &&
                 !pos.is_square_attacked(3, BLACK) &&
                 !pos.is_square_attacked(2, BLACK)) {
-                *out++ = make_move(4, 2, FLAG_QCASTLE);
+                push_move(out, end, make_move(4, 2, FLAG_QCASTLE));
             }
         } else {
             if ((cr & BK_CASTLE) && !(occ & ((1ULL << 61) | (1ULL << 62))) &&
                 !pos.is_square_attacked(60, WHITE) &&
                 !pos.is_square_attacked(61, WHITE) &&
                 !pos.is_square_attacked(62, WHITE)) {
-                *out++ = make_move(60, 62, FLAG_KCASTLE);
+                push_move(out, end, make_move(60, 62, FLAG_KCASTLE));
             }
             if ((cr & BQ_CASTLE) && !(occ & ((1ULL << 57) | (1ULL << 58) | (1ULL << 59))) &&
                 !pos.is_square_attacked(60, WHITE) &&
                 !pos.is_square_attacked(59, WHITE) &&
                 !pos.is_square_attacked(58, WHITE)) {
-                *out++ = make_move(60, 58, FLAG_QCASTLE);
+                push_move(out, end, make_move(60, 58, FLAG_QCASTLE));
             }
         }
     }

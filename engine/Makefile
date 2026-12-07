@@ -1,5 +1,5 @@
 CXX ?= clang++
-CXXFLAGS_BASE := -std=c++20 -Wall -Wextra -Werror -Wpedantic
+CXXFLAGS_BASE := -std=c++20 -Wall -Wextra -Werror -Wpedantic -pthread
 CXXFLAGS_RELEASE := $(CXXFLAGS_BASE) -O3 -DNDEBUG
 CXXFLAGS_SAN := $(CXXFLAGS_BASE) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 

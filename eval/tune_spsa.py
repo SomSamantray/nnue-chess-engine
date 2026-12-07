@@ -29,7 +29,7 @@ class ParamSpec:
 
 DEFAULT_SPECS: Dict[str, ParamSpec] = {
     "RFPMargin": ParamSpec("RFPMargin", 90.0, 30.0, 250.0, 12.0, 4.0),
-    "NMPBaseRed": ParamSpec("NMPBaseRed", 3.0, 1.0, 5.0, 0.5, 0.2),
+    "NMPBaseRed": ParamSpec("NMPBaseRed", 3.0, 1.0, 5.0, 1.2, 0.2),
     "LMRBase": ParamSpec("LMRBase", 75.0, 0.0, 200.0, 10.0, 3.0),
     "LMRDiv": ParamSpec("LMRDiv", 225.0, 100.0, 400.0, 15.0, 5.0),
     "AspWindow": ParamSpec("AspWindow", 35.0, 10.0, 150.0, 8.0, 2.5),
@@ -43,7 +43,7 @@ def spsa_perturb(
     iteration: int,
     rng: random.Random,
 ) -> Tuple[Dict[str, float], Dict[str, float], Dict[str, int]]:
-    """Generate +delta and -delta parameter vectors with Rademacher signs."""
+    """Generate +delta and -delta parameter vectors with guaranteed integer separation."""
     gamma = 0.101
     scale_c = (iteration + 1) ** (-gamma)
     theta_plus: Dict[str, float] = {}
@@ -53,9 +53,15 @@ def spsa_perturb(
     for name, spec in specs.items():
         sign = 1 if rng.random() < 0.5 else -1
         signs[name] = sign
-        delta = spec.c_step * scale_c * sign
-        theta_plus[name] = max(spec.min_val, min(spec.max_val, theta[name] + delta))
-        theta_minus[name] = max(spec.min_val, min(spec.max_val, theta[name] - delta))
+        mag = max(0.6, spec.c_step * scale_c)
+        delta = mag * sign
+        p_val = max(spec.min_val, min(spec.max_val, theta[name] + delta))
+        m_val = max(spec.min_val, min(spec.max_val, theta[name] - delta))
+        if int(round(p_val)) == int(round(m_val)):
+            p_val = max(spec.min_val, min(spec.max_val, theta[name] + sign))
+            m_val = max(spec.min_val, min(spec.max_val, theta[name] - sign))
+        theta_plus[name] = p_val
+        theta_minus[name] = m_val
 
     return theta_plus, theta_minus, signs
 

@@ -15,7 +15,7 @@ std::vector<std::string> tokenize(const std::string& line) {
     std::istringstream iss(line);
     std::string tok;
     while (iss >> tok) {
-        if (tokens.size() >= 4096) break;  // cap pathological input lines safely
+        if (tokens.size() >= 4096) break;
         tokens.push_back(tok);
     }
     return tokens;
@@ -39,6 +39,23 @@ UCIEngine::UCIEngine() {
     Position::init_zobrist();
 }
 
+UCIEngine::~UCIEngine() {
+    stop_and_join();
+}
+
+void UCIEngine::stop_and_join() {
+    searcher_.request_stop();
+    if (search_thread_.joinable()) {
+        search_thread_.join();
+    }
+}
+
+void UCIEngine::wait_for_search() {
+    if (search_thread_.joinable()) {
+        search_thread_.join();
+    }
+}
+
 void UCIEngine::cmd_position(const std::vector<std::string>& tokens) {
     if (tokens.size() < 2) return;
     size_t idx = 1;
@@ -57,7 +74,6 @@ void UCIEngine::cmd_position(const std::vector<std::string>& tokens) {
             ++parts;
         }
         if (!next_pos.set_fen(fen)) {
-            // Invalid FEN: ignore safely without corrupting existing state.
             return;
         }
     } else {
@@ -68,7 +84,7 @@ void UCIEngine::cmd_position(const std::vector<std::string>& tokens) {
         ++idx;
         while (idx < tokens.size()) {
             Move m = parse_uci_move(next_pos, tokens[idx]);
-            if (m == MOVE_NONE) break;  // Stop safely on any illegal/malformed move token.
+            if (m == MOVE_NONE) break;
             next_pos.make_move(m);
             ++idx;
         }
@@ -110,6 +126,7 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
             net_.unload();
         } else {
             std::string err;
+            std::lock_guard<std::mutex> lock(out_mtx_);
             if (!net_.load_from_file(value, &err)) {
                 out << "info string EvalFile load failed: " << err << "\n" << std::flush;
             } else {
@@ -132,6 +149,8 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
 }
 
 void UCIEngine::cmd_go(const std::vector<std::string>& tokens, std::ostream& out) {
+    stop_and_join();
+
     SearchLimits limits;
     int64_t wtime = 0, btime = 0, winc = 0, binc = 0, ival = 0;
 
@@ -148,15 +167,19 @@ void UCIEngine::cmd_go(const std::vector<std::string>& tokens, std::ostream& out
             ++i;
         } else if (tok == "wtime" && i + 1 < tokens.size() && parse_i64(tokens[i + 1], ival)) {
             wtime = std::max<int64_t>(0, ival);
+            limits.has_clock = true;
             ++i;
         } else if (tok == "btime" && i + 1 < tokens.size() && parse_i64(tokens[i + 1], ival)) {
             btime = std::max<int64_t>(0, ival);
+            limits.has_clock = true;
             ++i;
         } else if (tok == "winc" && i + 1 < tokens.size() && parse_i64(tokens[i + 1], ival)) {
             winc = std::max<int64_t>(0, ival);
+            limits.has_clock = true;
             ++i;
         } else if (tok == "binc" && i + 1 < tokens.size() && parse_i64(tokens[i + 1], ival)) {
             binc = std::max<int64_t>(0, ival);
+            limits.has_clock = true;
             ++i;
         } else if (tok == "movestogo" && i + 1 < tokens.size() && parse_i64(tokens[i + 1], ival)) {
             limits.moves_to_go = static_cast<int>(std::clamp<int64_t>(ival, 1, 200));
@@ -174,14 +197,18 @@ void UCIEngine::cmd_go(const std::vector<std::string>& tokens, std::ostream& out
         limits.inc_ms = binc;
     }
 
-    // Default cap if bare `go` is issued without any limit
-    if (!limits.infinite && limits.move_time_ms == 0 && limits.time_ms == 0 &&
+    if (!limits.infinite && !limits.has_clock && limits.move_time_ms == 0 &&
         limits.max_nodes == 0 && limits.max_depth == MAX_PLY - 1) {
         limits.max_depth = 8;
     }
 
-    SearchResult res = searcher_.search(pos_, net_, limits, true);
-    out << "bestmove " << move_to_uci(res.best_move) << "\n" << std::flush;
+    // Run single-threaded search on a dedicated worker thread so `stop`/`quit`/`isready` stay responsive.
+    Position search_pos = pos_;
+    search_thread_ = std::thread([this, search_pos = std::move(search_pos), limits, &out]() mutable {
+        SearchResult res = searcher_.search(search_pos, net_, limits, true, &out, &out_mtx_);
+        std::lock_guard<std::mutex> lock(out_mtx_);
+        out << "bestmove " << move_to_uci(res.best_move) << "\n" << std::flush;
+    });
 }
 
 bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
@@ -189,7 +216,13 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
     if (tokens.empty()) return !quit_;
 
     const std::string& cmd = tokens[0];
-    if (cmd == "uci") {
+    if (cmd == "stop") {
+        searcher_.request_stop();
+    } else if (cmd == "isready") {
+        std::lock_guard<std::mutex> lock(out_mtx_);
+        out << "readyok\n" << std::flush;
+    } else if (cmd == "uci") {
+        std::lock_guard<std::mutex> lock(out_mtx_);
         out << "id name NNUE-Chess 1.0\n"
             << "id author SomSamantray\n"
             << "option name Hash type spin default 64 min 1 max 1024\n"
@@ -202,29 +235,34 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "option name DeltaMargin type spin default 200 min 50 max 500\n"
             << "uciok\n"
             << std::flush;
-    } else if (cmd == "isready") {
-        out << "readyok\n" << std::flush;
     } else if (cmd == "ucinewgame") {
+        stop_and_join();
         searcher_.clear_tt();
         pos_.set_fen(Position::STARTPOS_FEN);
     } else if (cmd == "position") {
+        stop_and_join();
         cmd_position(tokens);
     } else if (cmd == "setoption") {
+        stop_and_join();
         cmd_setoption(tokens, out);
     } else if (cmd == "go") {
         cmd_go(tokens, out);
-    } else if (cmd == "stop") {
-        searcher_.request_stop();
     } else if (cmd == "eval") {
+        stop_and_join();
         int cp = net_.is_loaded() ? net_.evaluate_position(pos_) : evaluate_hce(pos_);
+        std::lock_guard<std::mutex> lock(out_mtx_);
         out << "eval " << (net_.is_loaded() ? "nnue " : "hce ") << cp << "\n" << std::flush;
     } else if (cmd == "perft" && tokens.size() >= 2) {
+        stop_and_join();
         int64_t d = 1;
         if (parse_i64(tokens[1], d)) {
             int depth = static_cast<int>(std::clamp<int64_t>(d, 0, 7));
-            out << "perft " << depth << " " << perft(pos_, depth) << "\n" << std::flush;
+            uint64_t nodes = perft(pos_, depth);
+            std::lock_guard<std::mutex> lock(out_mtx_);
+            out << "perft " << depth << " " << nodes << "\n" << std::flush;
         }
     } else if (cmd == "quit") {
+        stop_and_join();
         quit_ = true;
     }
     return !quit_;
@@ -236,6 +274,7 @@ void UCIEngine::loop(std::istream& in, std::ostream& out) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         process_command(line, out);
     }
+    stop_and_join();
 }
 
 }  // namespace nnue_chess

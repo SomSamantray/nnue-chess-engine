@@ -95,37 +95,57 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
 
     ++nodes_;
 
+    if (pos.is_repetition(ply) || pos.is_insufficient_material()) {
+        return 0;
+    }
+
+    bool in_chk = pos.in_check();
     if (ply >= MAX_PLY - 1) {
         return evaluate(pos, net, nnue_stack_);
     }
 
-    int stand_pat = evaluate(pos, net, nnue_stack_);
-    if (stand_pat >= beta) return beta;
-    if (stand_pat > alpha) alpha = stand_pat;
+    int stand_pat = -INF_SCORE;
+    if (!in_chk) {
+        if (pos.is_fifty_move_draw()) return 0;
+        stand_pat = evaluate(pos, net, nnue_stack_);
+        if (stand_pat >= beta) return beta;
+        if (stand_pat > alpha) alpha = stand_pat;
+    }
 
     Move moves[MAX_MOVES];
     int scores[MAX_MOVES];
-    int n = generate_pseudo_legal(pos, moves, true);
+    // Generate all evasions when in check; only captures/queen promotions otherwise.
+    int n = generate_pseudo_legal(pos, moves, !in_chk);
     for (int i = 0; i < n; ++i) {
         scores[i] = score_move(pos, moves[i], MOVE_NONE, ply);
     }
 
     Color us = pos.side_to_move();
     DirtyList dirty;
+    int legal_moves = 0;
     for (int i = 0; i < n; ++i) {
         pick_next_move(moves, scores, n, i);
         Move m = moves[i];
 
-        // Delta pruning
-        if (!is_promotion(m)) {
+        bool delta_prune_candidate = false;
+        if (!in_chk && !is_promotion(m)) {
             PieceType victim = is_ep(m) ? PAWN : piece_type(pos.piece_on(move_to(m)));
-            if (stand_pat + PIECE_ORDER_VAL[victim] + params_.delta_margin < alpha) {
-                continue;
-            }
+            delta_prune_candidate =
+                (stand_pat + PIECE_ORDER_VAL[victim] + params_.delta_margin < alpha);
         }
 
         pos.make_move(m, net.is_loaded() ? &dirty : nullptr);
         if (pos.in_check(us)) {
+            pos.unmake_move();
+            continue;
+        }
+        ++legal_moves;
+        if (in_chk && pos.is_fifty_move_draw()) {
+            pos.unmake_move();
+            return 0;
+        }
+        // Never delta-prune captures that deliver check (prevents missing back-rank mates).
+        if (delta_prune_candidate && !pos.in_check()) {
             pos.unmake_move();
             continue;
         }
@@ -141,6 +161,10 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
         if (score > alpha) alpha = score;
     }
 
+    if (in_chk && legal_moves == 0) {
+        return -MATE_SCORE + ply;
+    }
+
     return alpha;
 }
 
@@ -151,9 +175,12 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
 
     bool is_root = (ply == 0);
     bool is_pv = (beta - alpha) > 1;
+    bool in_chk = pos.in_check();
 
     if (!is_root) {
-        if (pos.is_draw(ply)) return 0;
+        if (pos.is_repetition(ply) || pos.is_insufficient_material()) return 0;
+        // Under FIDE rules, checkmate on halfmove_clock == 100 overrides the 50-move draw.
+        if (pos.is_fifty_move_draw() && !in_chk) return 0;
         if (ply >= MAX_PLY - 1) return evaluate(pos, net, nnue_stack_);
         // Mate distance pruning
         alpha = std::max(alpha, -MATE_SCORE + ply);
@@ -161,7 +188,6 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
         if (alpha >= beta) return alpha;
     }
 
-    bool in_chk = pos.in_check();
     if (in_chk && ply < MAX_PLY - 2) {
         ++depth;
     }
@@ -230,6 +256,10 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
         if (pos.in_check(us)) {
             pos.unmake_move();
             continue;
+        }
+        if (!is_root && in_chk && pos.is_fifty_move_draw()) {
+            pos.unmake_move();
+            return 0;
         }
         if (net.is_loaded()) nnue_stack_.push_apply(net, dirty);
 
@@ -301,13 +331,24 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
 }
 
 SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const SearchLimits& limits,
-                              bool print_uci_info) {
+                              bool print_uci_info, std::ostream* out_stream, std::mutex* out_mtx) {
     init_lmr_table();
     stop_flag_.store(false, std::memory_order_relaxed);
     time_up_ = false;
     nodes_ = 0;
     max_nodes_ = limits.max_nodes;
     start_time_ = std::chrono::steady_clock::now();
+    std::ostream& uci_out = out_stream ? *out_stream : std::cout;
+
+    auto emit_line = [&](const std::string& line) {
+        if (!print_uci_info) return;
+        if (out_mtx) {
+            std::lock_guard<std::mutex> lock(*out_mtx);
+            uci_out << line << "\n" << std::flush;
+        } else {
+            uci_out << line << "\n" << std::flush;
+        }
+    };
 
     // Compute Blitz/Rapid time allocation with strict safety margin against flagging.
     soft_limit_ms_ = 0;
@@ -316,16 +357,24 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         if (limits.move_time_ms > 0) {
             hard_limit_ms_ = std::max<int64_t>(5, limits.move_time_ms - 10);
             soft_limit_ms_ = hard_limit_ms_;
-        } else if (limits.time_ms > 0) {
-            int64_t overhead = 40;
-            int64_t usable = std::max<int64_t>(10, limits.time_ms - overhead);
-            int mtg = limits.moves_to_go > 0 ? std::clamp(limits.moves_to_go, 1, 60) : 28;
-            int64_t base = usable / mtg + (limits.inc_ms * 3) / 4;
-            soft_limit_ms_ = std::clamp<int64_t>(base, 10, std::max<int64_t>(10, usable / 3));
-            hard_limit_ms_ = std::clamp<int64_t>(base * 3, 15, std::max<int64_t>(15, (usable * 2) / 3));
-            if (limits.time_ms < 1000) {
-                soft_limit_ms_ = std::max<int64_t>(10, limits.time_ms / 20);
-                hard_limit_ms_ = std::max<int64_t>(15, limits.time_ms / 10);
+        } else if (limits.has_clock) {
+            if (limits.time_ms <= 0) {
+                int64_t emergency = limits.inc_ms > 0
+                                        ? std::clamp<int64_t>(limits.inc_ms / 4, 5, 100)
+                                        : 5;
+                soft_limit_ms_ = emergency;
+                hard_limit_ms_ = emergency;
+            } else {
+                int64_t overhead = 40;
+                int64_t usable = std::max<int64_t>(10, limits.time_ms - overhead);
+                int mtg = limits.moves_to_go > 0 ? std::clamp(limits.moves_to_go, 1, 60) : 28;
+                int64_t base = usable / mtg + (limits.inc_ms * 3) / 4;
+                soft_limit_ms_ = std::clamp<int64_t>(base, 10, std::max<int64_t>(10, usable / 3));
+                hard_limit_ms_ = std::clamp<int64_t>(base * 3, 15, std::max<int64_t>(15, (usable * 2) / 3));
+                if (limits.time_ms < 1000) {
+                    soft_limit_ms_ = std::max<int64_t>(10, limits.time_ms / 20);
+                    hard_limit_ms_ = std::max<int64_t>(15, limits.time_ms / 10);
+                }
             }
         }
     }
@@ -347,6 +396,13 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
     int legal_count = generate_legal(pos, legal, false);
     SearchResult res;
     if (legal_count == 0) {
+        if (pos.in_check()) {
+            res.score = -MATE_SCORE;
+            emit_line("info depth 0 score mate 0 nodes 0 nps 0 time 0");
+        } else {
+            res.score = 0;
+            emit_line("info depth 0 score cp 0 nodes 0 nps 0 time 0");
+        }
         return res;
     }
     res.best_move = legal[0];
@@ -360,20 +416,20 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         int delta = params_.asp_window;
 
         if (d >= 5 && std::abs(prev_score) < MATE_IN_MAX_PLY) {
-            alpha = prev_score - delta;
-            beta = prev_score + delta;
+            alpha = std::max(-INF_SCORE, prev_score - delta);
+            beta = std::min(INF_SCORE, prev_score + delta);
         }
 
         int score = 0;
         while (true) {
             score = alphabeta(pos, net, d, 0, alpha, beta, true);
             if (time_up_) break;
-            if (score <= alpha) {
-                alpha = std::max(-INF_SCORE, alpha - delta);
-                delta *= 2;
-            } else if (score >= beta) {
-                beta = std::min(INF_SCORE, beta + delta);
-                delta *= 2;
+            if (score <= alpha && alpha > -INF_SCORE) {
+                delta = (delta > 2000) ? INF_SCORE : delta * 2;
+                alpha = (delta >= INF_SCORE) ? -INF_SCORE : std::max(-INF_SCORE, alpha - delta);
+            } else if (score >= beta && beta < INF_SCORE) {
+                delta = (delta > 2000) ? INF_SCORE : delta * 2;
+                beta = (delta >= INF_SCORE) ? INF_SCORE : std::min(INF_SCORE, beta + delta);
             } else {
                 break;
             }
@@ -383,7 +439,6 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
 
         TTEntry root_tte;
         if (tt_.probe(pos.hash(), root_tte) && root_tte.move != MOVE_NONE) {
-            // Confirm TT move is legal at root before trusting it.
             for (int i = 0; i < legal_count; ++i) {
                 if (legal[i] == root_tte.move) {
                     res.best_move = root_tte.move;
@@ -402,22 +457,22 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         if (print_uci_info) {
             int64_t ms = std::max<int64_t>(1, res.elapsed_ms);
             uint64_t nps = (nodes_ * 1000ULL) / static_cast<uint64_t>(ms);
-            std::cout << "info depth " << d;
+            std::string info = "info depth " + std::to_string(d);
             if (std::abs(score) > MATE_IN_MAX_PLY) {
                 int mate_plies = MATE_SCORE - std::abs(score);
                 int mate_moves = (mate_plies + 1) / 2;
-                std::cout << " score mate " << (score > 0 ? mate_moves : -mate_moves);
+                info += " score mate " + std::to_string(score > 0 ? mate_moves : -mate_moves);
             } else {
-                std::cout << " score cp " << score;
+                info += " score cp " + std::to_string(score);
             }
-            std::cout << " nodes " << nodes_
-                      << " nps " << nps
-                      << " time " << res.elapsed_ms
-                      << " pv " << move_to_uci(res.best_move) << "\n"
-                      << std::flush;
+            info += " nodes " + std::to_string(nodes_) +
+                    " nps " + std::to_string(nps) +
+                    " time " + std::to_string(res.elapsed_ms) +
+                    " pv " + move_to_uci(res.best_move);
+            emit_line(info);
         }
 
-        if (legal_count == 1 && !limits.infinite && limits.time_ms > 0 && d >= 4) break;
+        if (legal_count == 1 && !limits.infinite && limits.has_clock && d >= 4) break;
         if (soft_limit_ms_ > 0 && res.elapsed_ms >= soft_limit_ms_) break;
         if (std::abs(score) > MATE_IN_MAX_PLY && !limits.infinite) break;
     }
