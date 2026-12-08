@@ -107,6 +107,15 @@ struct alignas(64) NNUEAccumulator {
     int piece_count = 32;
 };
 
+struct alignas(64) NNUEStackEntry {
+    NNUEAccumulator acc{};
+    DirtyList dirty{};
+    Square wk = NO_SQ;
+    Square bk = NO_SQ;
+    int piece_count = 32;
+    bool computed = false;
+};
+
 class NNUENetwork {
 public:
     NNUENetwork() = default;
@@ -125,6 +134,8 @@ public:
     void refresh_accumulator(const Position& pos, NNUEAccumulator& acc) const;
     void refresh_perspective(const Position& pos, Color perspective, int16_t* acc_out,
                              int king_bucket, bool h_mirror) const;
+    void apply_dirty_perspective(const int16_t* prev, int16_t* next, Color perspective,
+                                 const DirtyList& dirty, int king_bucket, bool h_mirror) const;
     void update_accumulator(const NNUEAccumulator& prev, NNUEAccumulator& next,
                             const Position& pos, const DirtyList& dirty) const;
     int evaluate_accumulator(const NNUEAccumulator& acc, Color stm) const;
@@ -133,8 +144,11 @@ public:
 private:
     void add_feature(int16_t* acc, int feature_idx) const;
     void sub_feature(int16_t* acc, int feature_idx) const;
+    void sub_add_feature(const int16_t* prev, int16_t* next, int sub_idx, int add_idx) const;
+    void sub_sub_add_feature(const int16_t* prev, int16_t* next, int sub1, int sub2, int add1) const;
 
     bool loaded_ = false;
+    bool fast_i16_out_ = false;
     uint32_t version_ = NNUE_VERSION;
     int hidden_size_ = NNUE_HIDDEN_SIZE;
     int king_buckets_ = 1;
@@ -153,13 +167,11 @@ public:
     void reset(const NNUENetwork& net, const Position& pos);
     void push_apply(const NNUENetwork& net, const Position& pos, const DirtyList& dirty);
     void pop();
-    const NNUEAccumulator& top() const { return stack_[top_idx_]; }
-    int evaluate(const NNUENetwork& net, Color stm) const {
-        return net.evaluate_accumulator(stack_[top_idx_], stm);
-    }
+    void materialize(const NNUENetwork& net, const Position& pos);
+    int evaluate(const NNUENetwork& net, const Position& pos);
 
 private:
-    std::vector<NNUEAccumulator> stack_;
+    std::vector<NNUEStackEntry> stack_;
     size_t top_idx_ = 0;
 };
 

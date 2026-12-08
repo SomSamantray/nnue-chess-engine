@@ -1,0 +1,18 @@
+[Epoch 1/16] arch=v2 train_loss=0.015339 val_loss=0.013629 lr=1.00e-03 wdl=0.25 speed=306,645 pos/s elapsed=1278.4s
+[Epoch 2/16] arch=v2 train_loss=0.012938 val_loss=0.012835 lr=9.89e-04 wdl=0.26 speed=307,462 pos/s elapsed=2553.5s
+[Epoch 3/16] arch=v2 train_loss=0.012647 val_loss=0.012417 lr=9.57e-04 wdl=0.28 speed=309,277 pos/s elapsed=3821.3s
+[Epoch 4/16] arch=v2 train_loss=0.012603 val_loss=0.012264 lr=9.05e-04 wdl=0.29 speed=309,438 pos/s elapsed=5088.3s
+[Epoch 5/16] arch=v2 train_loss=0.012649 val_loss=0.012173 lr=8.36e-04 wdl=0.30 speed=311,821 pos/s elapsed=6345.7s
+[Epoch 6/16] arch=v2 train_loss=0.012722 val_loss=0.012009 lr=7.53e-04 wdl=0.32 speed=312,119 pos/s elapsed=7601.9s
+[Epoch 7/16] arch=v2 train_loss=0.012833 val_loss=0.011919 lr=6.58e-04 wdl=0.33 speed=306,995 pos/s elapsed=8879.1s
+[Epoch 8/16] arch=v2 train_loss=0.012951 val_loss=0.011843 lr=5.57e-04 wdl=0.34 speed=311,683 pos/s elapsed=10137.1s
+[Epoch 9/16] arch=v2 train_loss=0.013087 val_loss=0.011774 lr=4.53e-04 wdl=0.36 speed=315,670 pos/s elapsed=11379.3s
+[Epoch 10/16] arch=v2 train_loss=0.013233 val_loss=0.011718 lr=3.52e-04 wdl=0.37 speed=311,895 pos/s elapsed=12636.4s
+[Epoch 11/16] arch=v2 train_loss=0.013400 val_loss=0.011672 lr=2.58e-04 wdl=0.38 speed=312,468 pos/s elapsed=13891.3s
+[Epoch 12/16] arch=v2 train_loss=0.013586 val_loss=0.011651 lr=1.74e-04 wdl=0.40 speed=308,021 pos/s elapsed=15164.2s
+[Epoch 13/16] arch=v2 train_loss=0.013797 val_loss=0.011671 lr=1.05e-04 wdl=0.41 speed=312,470 pos/s elapsed=16418.9s
+[Epoch 14/16] arch=v2 train_loss=0.014038 val_loss=0.011719 lr=5.28e-05 wdl=0.42 speed=313,558 pos/s elapsed=17669.3s
+[Epoch 15/16] arch=v2 train_loss=0.014316 val_loss=0.011742 lr=2.08e-05 wdl=0.44 speed=313,120 pos/s elapsed=18921.3s
+[Epoch 16/16] arch=v2 train_loss=0.014636 val_loss=0.011796 lr=1.00e-05 wdl=0.45 speed=311,381 pos/s elapsed=20180.4s
+Training complete. Exported quantized NNUE to /content/run_out_v2/best_v2.nnue
+Training complete. Exported quantized NNUE to /content/run_out_v2/best_v2.nnue

@@ -165,7 +165,7 @@ int main() {
         uint32_t rng = 0xCAFEBABEU;
         DirtyList dirty;
         for (int step = 0; step < 300; ++step) {
-            int inc_eval = stack.evaluate(net, pos.side_to_move());
+            int inc_eval = stack.evaluate(net, pos);
             int ref_eval = net.evaluate_position(pos);
             if (inc_eval != ref_eval) {
                 std::cerr << "FAIL: incremental vs refresh mismatch at step " << step
@@ -224,7 +224,7 @@ int main() {
         uint32_t rng = 0xDEADBEEFU;
         DirtyList dirty;
         for (int step = 0; step < 300; ++step) {
-            int inc_eval = stack.evaluate(net_v2, pos.side_to_move());
+            int inc_eval = stack.evaluate(net_v2, pos);
             int ref_eval = net_v2.evaluate_position(pos);
             if (inc_eval != ref_eval) {
                 std::cerr << "FAIL: NNUEV2 incremental vs refresh mismatch at step " << step

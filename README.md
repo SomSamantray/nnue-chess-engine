@@ -6,8 +6,8 @@ An original, from-scratch **C++20 NNUE + Alpha-Beta UCI Chess Engine**, **PyTorc
 
 | Component | Path | Design |
 |---|---|---|
-| **Chess Engine** | `engine/` | Standalone C++20 single-threaded bitboard engine (magic bitboards, PVS, aspiration windows, Zobrist TT, QSearch, NMP, LMR, RFP, killer/history heuristics, Blitz/Rapid clock, PeSTO HCE fallback, bounds-checked UCI) |
-| **NNUE Evaluator** | `engine/src/nnue.{hpp,cpp}` | Dual-perspective `(768 -> 512)x2 -> 1` SCReLU network (`QA=255, QB=64, SCALE=400`), AVX2/ARM NEON incremental accumulator updates, strict magic/version/dimension/size/CRC32 loader validation (~1.5 MB quantized `.nnue`) |
+| **Chess Engine** | `engine/` | Standalone C++20 single-threaded bitboard engine (`v2` search: magic bitboards, PVS, aspiration windows, Zobrist TT + QSearch TT, SEE + X-ray pruning, Pawn Correction History, 1-ply/2-ply Continuation History + Capture History + Gravity/Malus + Countermoves, NMP, RFP, Razoring, ProbCut, Singular Extensions + Multi-Cut, LMP, Futility Pruning, IIR, Improving heuristic, history-modulated LMR, PeSTO HCE fallback, hardened UCI) |
+| **NNUE Evaluator** | `engine/src/nnue.{hpp,cpp}` | Backwards-compatible `NNUEV1` (`(768 → 512)×2 → 1`, `771 KB`) and `NNUEV2` (`(768×8 horizontal-mirrored King Buckets → 1024)×2 → 8 Output Buckets`, `12.0 MiB`) SCReLU networks (`QA=255, QB=64, SCALE=400`), Lazy Accumulator + fused SIMD `sub+add` + `int16` AVX2/ARM NEON inference, strict header + IEEE CRC32 validation |
 | **WDL Shard Pipeline** | `data/` | Compact 32-byte `.wbin` binary format (100M positions ≈ 3.2 GB on Colab T4 local disk), Bullet `.data` & scored text/EPD converters, SHA-256 verified shard fetcher |
 | **PyTorch Trainer & Colab** | `train/`, `notebooks/` | Original `EmbeddingBag` PyTorch/CUDA trainer with deterministic `T4` (FP16, batch 16384) and `L4` (BF16, batch 32768) presets, safe `weights_only=True` resumable checkpoints, bit-exact `.nnue` exporter |
 | **Verification & Tuning** | `eval/` | Baseline-first calibrated Elo gauntlet (`fastchess`/`cutechess-cli` wrapper + zero-dependency Python UCI runner) with 95% CI R7 gating (≥2600 CCRL over ≥400 host-matched games) and conditional SPSA search tuner |
@@ -22,7 +22,16 @@ Pre-trained quantized NNUE weights and full training checkpoints are included in
 - **Loss Convergence:** `train_loss` `0.019470 → 0.012578`; `val_loss` `0.018780 → 0.012930` (best at Epoch 59, exported to `weights/best.nnue`, `771 KB`)
 - **Cross-Platform Parity:** **0-cp bit-exact parity** verified between Python `quantized_eval_fen`, x86_64 AVX2 C++, and Apple Silicon ARM NEON C++ (`Startpos: +84`, `White +Q: +3829`, `Black +Q: -3650`, `Kiwipete: -162`)
 - **Smoke Match vs. PeSTO HCE (`40ms/move`, 20 games):** **12W – 8D – 0L** (`80.0%`, **`+240.8 Elo`** over PeSTO HCE, `0` crashes, `0` forfeits)
-- **Artifacts Included:** `weights/best.nnue`, `weights/nnue_checkpoints.zip` (includes `latest_checkpoint.pt` for resuming training), `weights/training_summary.json`, `weights/train.log`, and `weights/match_vs_hce.json`
+- **Artifacts Included:** `weights/best.nnue`, `weights/best_v2.nnue`, `weights/training_summary.json`, `weights/training_summary_v2.json`, `weights/train.log`, `weights/train_v2.log`, and `weights/benchmarks_v2_v3.json` (full `69 MB` PyTorch checkpoint archive `nnue_v2_checkpoints.zip` published on GitHub Release `v2.0.0`)
+
+### `v2` Search Overhaul + `v3` (`NNUEV2`) Upgrade Benchmarks
+- **`v3` (`NNUEV2`) Training Run:** Single Google Colab **Tesla T4** (`float16`, `batch_size=16384`, cosine LR `1e-3 → 1e-5`, WDL lambda `0.25 → 0.45`), **16 epochs** over **400,000,000** unique Stockfish/Leela WDL positions (`S2/iter-1` + `S2/iter-2`, **6.4B** position-steps) in **5h 36m** (`20,180s`, `~311k pos/s`).
+- **Validation Loss:** Improved from `v1`'s final 60-epoch `0.012930` down to **`0.011651`** (Epoch 12 best; cooled-down Epoch 16 `lr=1e-5` exported to `weights/best_v2.nnue`, `12.0 MiB`).
+- **Cross-Platform 0-cp Parity:** Verified **0-cp diff** across Python, x86_64 AVX2, and Apple Silicon/Oracle ARM64 NEON (`Startpos: +100` for Ep16 / `+95` for Ep12).
+- **Head-to-Head Blitz Benchmarks (`40 games`, `60ms/move`, `Hash=64`, `0` crashes/forfeits):**
+  - **`v2` Search + `v3` (`best_v2.nnue`) vs. original `v1` engine:** **`19W – 20D – 1L` (`72.5%`, `+168.4 Elo`, 95% CI `[+100.3, +251.3]`)**
+  - **`v2` Search + `v1` (`best.nnue`) vs. original `v1` engine:** **`19W – 18D – 3L` (`70.0%`, `+147.2 Elo`, 95% CI `[+72.8, +237.3]`)**
+  - **Equal-Nodes (`15k nodes/move`) `v3` (`best_v2.nnue`) vs. `v1` (`best.nnue`):** **`16W – 11D – 13L` (`53.8%`, `+26.1 Elo`)** — higher positional accuracy per node (`1.39M nps` vs `2.03M nps` on Apple Silicon with Lazy + Fused SIMD).
 
 ## 1. Local Build and Verification
 

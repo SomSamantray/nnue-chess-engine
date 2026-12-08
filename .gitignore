@@ -19,6 +19,7 @@ venv/
 *.part
 run_out/
 shards/
+weights/nnue_v2_checkpoints.zip
 
 # Secrets and live deployment configs (NEVER commit tokens)
 .env
