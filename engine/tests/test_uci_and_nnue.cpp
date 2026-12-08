@@ -65,6 +65,42 @@ std::vector<uint8_t> make_synthetic_nnue_bytes() {
     return out;
 }
 
+std::vector<uint8_t> make_synthetic_nnue_v2_bytes() {
+    std::vector<uint8_t> payload;
+    constexpr size_t FT_W = static_cast<size_t>(NNUE_V2_KING_BUCKETS) * NNUE_INPUT_SIZE * NNUE_V2_HIDDEN_SIZE;
+    constexpr size_t OUT_W = static_cast<size_t>(NNUE_V2_OUTPUT_BUCKETS) * 2 * NNUE_V2_HIDDEN_SIZE;
+    payload.reserve((FT_W + NNUE_V2_HIDDEN_SIZE + OUT_W) * 2 + NNUE_V2_OUTPUT_BUCKETS * 4);
+
+    uint32_t rng = 0x87654321U;
+    auto next_i16 = [&](int range) -> int16_t {
+        rng = rng * 1664525U + 1013904223U;
+        return static_cast<int16_t>((static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1))) - range);
+    };
+
+    for (size_t i = 0; i < FT_W; ++i) write_i16_le(payload, next_i16(35));
+    for (int i = 0; i < NNUE_V2_HIDDEN_SIZE; ++i) write_i16_le(payload, next_i16(18));
+    for (size_t i = 0; i < OUT_W; ++i) write_i16_le(payload, next_i16(25));
+    for (int b = 0; b < NNUE_V2_OUTPUT_BUCKETS; ++b) write_u32_le(payload, static_cast<uint32_t>(80 + b * 15));
+
+    uint32_t crc = compute_crc32(payload.data(), payload.size());
+
+    std::vector<uint8_t> out;
+    out.reserve(sizeof(NNUEHeaderV2) + payload.size());
+    const char magic[8] = {'N', 'N', 'U', 'E', 'V', '2', '\0', '\0'};
+    out.insert(out.end(), magic, magic + 8);
+    write_u32_le(out, NNUE_V2_VERSION);
+    write_u32_le(out, NNUE_INPUT_SIZE);
+    write_u32_le(out, NNUE_V2_KING_BUCKETS);
+    write_u32_le(out, NNUE_V2_HIDDEN_SIZE);
+    write_u32_le(out, NNUE_V2_OUTPUT_BUCKETS);
+    write_u32_le(out, NNUE_QA);
+    write_u32_le(out, NNUE_QB);
+    write_u32_le(out, NNUE_SCALE);
+    write_u32_le(out, crc);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
 }  // namespace
 
 int main() {
@@ -146,13 +182,99 @@ int main() {
             rng = rng * 1664525U + 1013904223U;
             Move m = legal[rng % static_cast<uint32_t>(n)];
             pos.make_move(m, &dirty);
-            stack.push_apply(net, dirty);
+            stack.push_apply(net, pos, dirty);
+            if (pos.pawn_hash() != pos.compute_pawn_hash_from_scratch()) {
+                std::cerr << "FAIL: incremental pawn_hash mismatch at step " << step << "\n";
+                return 1;
+            }
             if ((step % 5) == 4) {
                 stack.pop();
                 pos.unmake_move();
             }
         }
-        std::cout << "PASS: incremental NNUE accumulator parity (300 steps)\n";
+        std::cout << "PASS: incremental NNUE accumulator & pawn_hash parity (300 steps)\n";
+    }
+
+    // 2b. NNUEV2 (King Buckets + Horizontal Mirroring + 8 Output Buckets + 1024 hidden) validation & 300-step parity
+    {
+        auto v2_bytes = make_synthetic_nnue_v2_bytes();
+        NNUENetwork net_v2;
+        if (!net_v2.load_from_bytes(v2_bytes.data(), v2_bytes.size(), &err)) {
+            std::cerr << "FAIL: valid NNUEV2 rejected: " << err << "\n";
+            return 1;
+        }
+        if (net_v2.version() != NNUE_V2_VERSION || net_v2.hidden_size() != NNUE_V2_HIDDEN_SIZE ||
+            net_v2.king_buckets() != NNUE_V2_KING_BUCKETS || net_v2.output_buckets() != NNUE_V2_OUTPUT_BUCKETS) {
+            std::cerr << "FAIL: NNUEV2 metadata mismatch\n";
+            return 1;
+        }
+        // Corrupted CRC must fail
+        {
+            auto bad = v2_bytes;
+            bad.back() ^= 0x80U;
+            if (net_v2.load_from_bytes(bad.data(), bad.size(), &err)) {
+                std::cerr << "FAIL: corrupted NNUEV2 accepted\n";
+                return 1;
+            }
+        }
+        Position pos;
+        pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        NNUEStack stack;
+        stack.reset(net_v2, pos);
+        uint32_t rng = 0xDEADBEEFU;
+        DirtyList dirty;
+        for (int step = 0; step < 300; ++step) {
+            int inc_eval = stack.evaluate(net_v2, pos.side_to_move());
+            int ref_eval = net_v2.evaluate_position(pos);
+            if (inc_eval != ref_eval) {
+                std::cerr << "FAIL: NNUEV2 incremental vs refresh mismatch at step " << step
+                          << " inc=" << inc_eval << " ref=" << ref_eval << "\n";
+                return 1;
+            }
+            Move legal[MAX_MOVES];
+            int n = generate_legal(pos, legal, false);
+            if (n == 0 || pos.is_draw(0)) {
+                pos.set_fen("4k3/8/8/8/8/8/4P3/R3K2R w KQ - 0 1");
+                stack.reset(net_v2, pos);
+                continue;
+            }
+            rng = rng * 1664525U + 1013904223U;
+            Move m = legal[rng % static_cast<uint32_t>(n)];
+            pos.make_move(m, &dirty);
+            stack.push_apply(net_v2, pos, dirty);
+            if ((step % 7) == 6) {
+                stack.pop();
+                pos.unmake_move();
+            }
+        }
+        std::cout << "PASS: NNUEV2 format, CRC32, and 300-step king-bucket incremental parity\n";
+    }
+
+    // 2c. Static Exchange Evaluation (SEE) unit checks
+    {
+        Position p;
+        // Queen takes pawn defended by pawn -> losing capture (SEE < 0)
+        p.set_fen("4k3/8/5p2/4p3/8/8/4Q3/4K3 w - - 0 1");
+        Move qxp = parse_uci_move(p, "e2e5");
+        if (Searcher::see_ge(p, qxp, 0)) {
+            std::cerr << "FAIL: QxP defended by pawn should have SEE < 0\n";
+            return 1;
+        }
+        // Rook battery x-ray: Re1+Re2 vs Re5+Re8 -> Rxe5 wins rook (SEE >= 0)
+        p.set_fen("4r1k1/8/8/4r3/8/8/4R3/4R1K1 w - - 0 1");
+        Move rxr = parse_uci_move(p, "e2e5");
+        if (!Searcher::see_ge(p, rxr, 0)) {
+            std::cerr << "FAIL: Rook battery Rxe5 should have SEE >= 0\n";
+            return 1;
+        }
+        // Single rook takes defended pawn -> losing (SEE < 0)
+        p.set_fen("4k3/8/5p2/4p3/8/8/4R3/4K3 w - - 0 1");
+        Move rxp = parse_uci_move(p, "e2e5");
+        if (Searcher::see_ge(p, rxp, 0)) {
+            std::cerr << "FAIL: RxP defended by pawn should have SEE < 0\n";
+            return 1;
+        }
+        std::cout << "PASS: Static Exchange Evaluation (SEE) and X-ray checks\n";
     }
 
     // 3. Tactical mate-in-1 and qsearch-in-check mate-in-2 verification

@@ -13,11 +13,12 @@
 #include <functional>
 #include <mutex>
 #include <ostream>
+#include <vector>
 
 namespace nnue_chess {
 
 struct SearchParams {
-    int rfp_margin = 90;       // Reverse futility pruning margin per depth
+    int rfp_margin = 85;       // Reverse futility pruning margin per depth
     int nmp_base_red = 3;      // Null-move pruning base reduction
     int lmr_base = 75;         // LMR table base * 100
     int lmr_div = 225;         // LMR table divisor * 100
@@ -44,16 +45,28 @@ struct SearchResult {
     int64_t elapsed_ms = 0;
 };
 
+struct SearchStackEntry {
+    int static_eval = 0;
+    Move move = MOVE_NONE;
+    Piece moved_piece = NO_PIECE;
+    Move excluded_move = MOVE_NONE;
+};
+
 class Searcher {
 public:
+    static constexpr size_t CORRHIST_SIZE = 16384;
+    static constexpr size_t CORRHIST_MASK = CORRHIST_SIZE - 1;
+
     Searcher();
 
     void set_hash_mb(size_t mb) { tt_.resize_mb(mb); }
-    void clear_tt() { tt_.clear(); }
+    void clear_tt();
     void request_stop() { stop_flag_.store(true, std::memory_order_relaxed); }
 
     SearchParams& params() { return params_; }
     const SearchParams& params() const { return params_; }
+
+    static bool see_ge(const Position& pos, Move m, int threshold);
 
     SearchResult search(Position& pos, const NNUENetwork& net, const SearchLimits& limits,
                         bool print_uci_info = true, std::ostream* out = nullptr,
@@ -64,6 +77,11 @@ private:
                   int alpha, int beta, bool allow_null);
     int qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha, int beta);
     int score_move(const Position& pos, Move m, Move tt_move, int ply) const;
+    int quiet_history_score(Color us, Piece moved_piece, Move m, int ply) const;
+    void update_quiet_histories(Color us, Piece moved_piece, Move m, int ply, int bonus);
+    void update_capture_history(Piece moved_piece, Square to, PieceType captured_pt, int bonus);
+    int apply_corrhist(const Position& pos, int raw_eval) const;
+    void update_corrhist(const Position& pos, int diff, int depth);
     void pick_next_move(Move* moves, int* scores, int count, int index) const;
     void check_limits();
     void init_lmr_table();
@@ -72,8 +90,13 @@ private:
     NNUEStack nnue_stack_;
     SearchParams params_{};
 
+    std::array<SearchStackEntry, MAX_PLY + 4> ss_{};
     std::array<std::array<Move, 2>, MAX_PLY> killers_{};
-    std::array<std::array<std::array<int, 64>, 64>, 2> history_{};
+    std::array<std::array<Move, 64>, 12> countermove_{};
+    std::array<std::array<std::array<int16_t, 64>, 64>, 2> history_{};
+    std::array<std::array<std::array<int16_t, 6>, 64>, 12> cap_history_{};
+    std::vector<int16_t> cont_history_;  // [12 * 64 * 12 * 64]
+    std::vector<int16_t> corrhist_;      // [2 * CORRHIST_SIZE]
     std::array<std::array<int, MAX_MOVES>, MAX_PLY> lmr_table_{};
 
     std::atomic<bool> stop_flag_{false};

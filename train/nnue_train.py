@@ -1,9 +1,9 @@
-"""From-scratch PyTorch/CUDA NNUE trainer with deterministic Colab T4/L4 presets.
+"""From-scratch PyTorch/CUDA NNUE trainer (v1 & v2) with deterministic Colab T4/L4 presets.
 
 Features:
-  - Deterministic hardware presets (`t4`, `l4`, `smoke`, `auto`) sized to converge
-    within an 8-9 hour Colab T4 wall-clock budget (faster on L4).
-  - WDL + centipawn sigmoid-blended MSE loss.
+  - Supports both `v1` ((768 -> 512)x2 -> 1) and `v2` ((768x8 King Buckets -> 1024)x2 -> 8 Output Buckets).
+  - Deterministic hardware presets (`t4`, `l4`, `smoke`, `auto`) sized to converge cleanly on Colab T4/L4.
+  - WDL + centipawn sigmoid-blended MSE loss with optional WDL lambda annealing across epochs.
   - Safe `weights_only=True` checkpoint saving and resuming (opt-in Drive mirror).
   - Automatic quantized `.nnue` export with CRC32 checksum.
 """
@@ -18,14 +18,14 @@ import shutil
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 import torch
 from torch.utils.data import DataLoader
 
 from dataset import WbinBatchDataset
 from export_nnue import export_quantized_nnue
-from model import NNUE_SCALE, PerspectiveNNUE
+from model import NNUE_SCALE, PerspectiveNNUE, PerspectiveNNUEv2
 
 
 @dataclass(frozen=True)
@@ -107,7 +107,7 @@ def compute_loss(
 
 def save_safe_checkpoint(
     path: Path,
-    model: PerspectiveNNUE,
+    model: Union[PerspectiveNNUE, PerspectiveNNUEv2],
     optimizer: torch.optim.Optimizer,
     epoch: int,
     best_val_loss: float,
@@ -120,6 +120,7 @@ def save_safe_checkpoint(
         "optimizer_state": optimizer.state_dict(),
         "epoch": int(epoch),
         "best_val_loss": float(best_val_loss),
+        "version": int(model.version),
     }
     tmp = path.with_suffix(".pt.tmp")
     torch.save(payload, tmp)
@@ -131,7 +132,7 @@ def save_safe_checkpoint(
 
 def load_safe_checkpoint(
     path: Path,
-    model: PerspectiveNNUE,
+    model: Union[PerspectiveNNUE, PerspectiveNNUEv2],
     optimizer: torch.optim.Optimizer,
     device: torch.device,
 ) -> tuple[int, float]:
@@ -147,27 +148,39 @@ def split_shards(shard_dir: Path, val_fraction: float = 0.05) -> tuple[List[Path
         raise FileNotFoundError(f"No .wbin shards found in {shard_dir}")
     if len(shards) == 1:
         return shards, shards
-    val_count = max(1, int(round(len(shards) * val_fraction)))
+    val_count = max(1, min(4, int(round(len(shards) * val_fraction))))
     return shards[:-val_count], shards[-val_count:]
 
 
 @torch.no_grad()
 def evaluate_validation(
-    model: PerspectiveNNUE,
+    model: Union[PerspectiveNNUE, PerspectiveNNUEv2],
     val_loader: DataLoader,
     device: torch.device,
     wdl_lambda: float,
+    arch: str = "v1",
 ) -> float:
     model.eval()
     loss_sum = 0.0
     batches = 0
-    for us_idx, th_idx, offsets, scores, wdl in val_loader:
-        us_idx = us_idx.to(device, non_blocking=True)
-        th_idx = th_idx.to(device, non_blocking=True)
-        offsets = offsets.to(device, non_blocking=True)
-        scores = scores.to(device, non_blocking=True)
-        wdl = wdl.to(device, non_blocking=True)
-        logits = model(us_idx, th_idx, offsets)
+    for batch in val_loader:
+        if arch == "v2":
+            us_idx, th_idx, offsets, out_b, scores, wdl = batch
+            us_idx = us_idx.to(device, non_blocking=True)
+            th_idx = th_idx.to(device, non_blocking=True)
+            offsets = offsets.to(device, non_blocking=True)
+            out_b = out_b.to(device, non_blocking=True)
+            scores = scores.to(device, non_blocking=True)
+            wdl = wdl.to(device, non_blocking=True)
+            logits = model(us_idx, th_idx, offsets, out_b)
+        else:
+            us_idx, th_idx, offsets, scores, wdl = batch
+            us_idx = us_idx.to(device, non_blocking=True)
+            th_idx = th_idx.to(device, non_blocking=True)
+            offsets = offsets.to(device, non_blocking=True)
+            scores = scores.to(device, non_blocking=True)
+            wdl = wdl.to(device, non_blocking=True)
+            logits = model(us_idx, th_idx, offsets)
         loss_sum += float(compute_loss(logits, scores, wdl, wdl_lambda).item())
         batches += 1
     return loss_sum / max(1, batches)
@@ -177,13 +190,18 @@ def train_nnue(
     shard_dir: Path,
     output_dir: Path,
     preset_name: str = "auto",
+    arch: str = "v1",
     epochs_override: Optional[int] = None,
     batch_size_override: Optional[int] = None,
     max_wall_hours_override: Optional[float] = None,
+    wdl_lambda_end: Optional[float] = None,
     resume_checkpoint: Optional[Path] = None,
     drive_mirror_dir: Optional[Path] = None,
     seed: int = 20261207,
 ) -> dict:
+    if arch not in ("v1", "v2"):
+        raise ValueError(f"Unsupported arch: {arch!r}")
+
     torch.manual_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     preset = select_preset(preset_name, device)
@@ -194,12 +212,14 @@ def train_nnue(
         (max_wall_hours_override if max_wall_hours_override is not None else preset.max_wall_hours)
         * 3600.0
     )
+    lam_start = preset.wdl_lambda
+    lam_end = wdl_lambda_end if wdl_lambda_end is not None else preset.wdl_lambda
 
     output_dir.mkdir(parents=True, exist_ok=True)
     train_shards, val_shards = split_shards(shard_dir)
 
-    train_ds = WbinBatchDataset(train_shards, batch_size=batch_size, shuffle=True, seed=seed)
-    val_ds = WbinBatchDataset(val_shards, batch_size=batch_size, shuffle=False, seed=seed)
+    train_ds = WbinBatchDataset(train_shards, batch_size=batch_size, shuffle=True, seed=seed, arch=arch)
+    val_ds = WbinBatchDataset(val_shards, batch_size=batch_size, shuffle=False, seed=seed, arch=arch)
 
     pin = device.type == "cuda"
     cpu_count = os.cpu_count() or 2
@@ -219,7 +239,9 @@ def train_nnue(
         pin_memory=pin,
     )
 
-    model = PerspectiveNNUE().to(device)
+    model: Union[PerspectiveNNUE, PerspectiveNNUEv2] = (
+        PerspectiveNNUEv2().to(device) if arch == "v2" else PerspectiveNNUE().to(device)
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=preset.lr, weight_decay=preset.weight_decay)
 
     start_epoch = 0
@@ -234,16 +256,17 @@ def train_nnue(
 
     start_time = time.monotonic()
     metrics_log = []
-    best_nnue_path = output_dir / "best.nnue"
+    best_nnue_path = output_dir / ("best_v2.nnue" if arch == "v2" else "best.nnue")
     latest_ckpt_path = output_dir / "latest_checkpoint.pt"
 
     for epoch in range(start_epoch, epochs):
         if (time.monotonic() - start_time) >= max_wall_secs:
             break
 
-        # Cosine learning rate schedule
+        # Cosine learning rate and optional linear WDL lambda schedule
         progress = epoch / max(1, epochs - 1) if epochs > 1 else 0.0
         lr = preset.min_lr + 0.5 * (preset.lr - preset.min_lr) * (1.0 + math.cos(math.pi * progress))
+        cur_lambda = lam_start + (lam_end - lam_start) * progress
         for pg in optimizer.param_groups:
             pg["lr"] = lr
 
@@ -254,17 +277,28 @@ def train_nnue(
         ep_positions = 0
         ep_start = time.monotonic()
 
-        for us_idx, th_idx, offsets, scores, wdl in train_loader:
-            us_idx = us_idx.to(device, non_blocking=pin)
-            th_idx = th_idx.to(device, non_blocking=pin)
-            offsets = offsets.to(device, non_blocking=pin)
-            scores = scores.to(device, non_blocking=pin)
-            wdl = wdl.to(device, non_blocking=pin)
+        for batch in train_loader:
+            if arch == "v2":
+                us_idx, th_idx, offsets, out_b, scores, wdl = batch
+                us_idx = us_idx.to(device, non_blocking=pin)
+                th_idx = th_idx.to(device, non_blocking=pin)
+                offsets = offsets.to(device, non_blocking=pin)
+                out_b = out_b.to(device, non_blocking=pin)
+                scores = scores.to(device, non_blocking=pin)
+                wdl = wdl.to(device, non_blocking=pin)
+            else:
+                us_idx, th_idx, offsets, scores, wdl = batch
+                us_idx = us_idx.to(device, non_blocking=pin)
+                th_idx = th_idx.to(device, non_blocking=pin)
+                offsets = offsets.to(device, non_blocking=pin)
+                out_b = None
+                scores = scores.to(device, non_blocking=pin)
+                wdl = wdl.to(device, non_blocking=pin)
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                logits = model(us_idx, th_idx, offsets)
-                loss = compute_loss(logits, scores, wdl, preset.wdl_lambda)
+                logits = model(us_idx, th_idx, offsets, out_b) if arch == "v2" else model(us_idx, th_idx, offsets)
+                loss = compute_loss(logits, scores, wdl, cur_lambda)
 
             scaler.scale(loss).backward()
             scaler.step(optimizer)
@@ -279,13 +313,15 @@ def train_nnue(
                 break
 
         train_loss = ep_loss / max(1, ep_batches)
-        val_loss = evaluate_validation(model, val_loader, device, preset.wdl_lambda)
+        # Validate using a fixed reference lambda (lam_start) so val_loss is comparable across epochs
+        val_loss = evaluate_validation(model, val_loader, device, lam_start, arch=arch)
         ep_secs = max(1e-6, time.monotonic() - ep_start)
         pos_per_sec = ep_positions / ep_secs
 
         entry = {
             "epoch": epoch,
             "lr": lr,
+            "wdl_lambda": round(cur_lambda, 4),
             "train_loss": train_loss,
             "val_loss": val_loss,
             "positions": ep_positions,
@@ -294,8 +330,8 @@ def train_nnue(
         }
         metrics_log.append(entry)
         print(
-            f"[Epoch {epoch + 1}/{epochs}] train_loss={train_loss:.6f} val_loss={val_loss:.6f} "
-            f"lr={lr:.2e} speed={pos_per_sec:,.0f} pos/s elapsed={entry['elapsed_secs']}s",
+            f"[Epoch {epoch + 1}/{epochs}] arch={arch} train_loss={train_loss:.6f} val_loss={val_loss:.6f} "
+            f"lr={lr:.2e} wdl={cur_lambda:.2f} speed={pos_per_sec:,.0f} pos/s elapsed={entry['elapsed_secs']}s",
             flush=True,
         )
 
@@ -310,6 +346,7 @@ def train_nnue(
         export_quantized_nnue(model, best_nnue_path)
 
     summary = {
+        "arch": arch,
         "preset": asdict(preset),
         "device": str(device),
         "epochs_completed": len(metrics_log),
@@ -323,13 +360,15 @@ def train_nnue(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Train Perspective (768->512)x2->1 SCReLU NNUE.")
+    ap = argparse.ArgumentParser(description="Train Perspective SCReLU NNUE (v1 or v2).")
     ap.add_argument("--shard-dir", type=Path, required=True)
     ap.add_argument("--output-dir", type=Path, required=True)
+    ap.add_argument("--arch", choices=["v1", "v2"], default="v1")
     ap.add_argument("--preset", choices=["auto", "t4", "l4", "smoke"], default="auto")
     ap.add_argument("--epochs", type=int, default=None)
     ap.add_argument("--batch-size", type=int, default=None)
     ap.add_argument("--max-wall-hours", type=float, default=None)
+    ap.add_argument("--wdl-lambda-end", type=float, default=None)
     ap.add_argument("--resume", type=Path, default=None)
     ap.add_argument("--drive-mirror-dir", type=Path, default=None)
     args = ap.parse_args()
@@ -338,9 +377,11 @@ def main() -> None:
         shard_dir=args.shard_dir,
         output_dir=args.output_dir,
         preset_name=args.preset,
+        arch=args.arch,
         epochs_override=args.epochs,
         batch_size_override=args.batch_size,
         max_wall_hours_override=args.max_wall_hours,
+        wdl_lambda_end=args.wdl_lambda_end,
         resume_checkpoint=args.resume,
         drive_mirror_dir=args.drive_mirror_dir,
     )

@@ -105,6 +105,7 @@ void Position::clear() {
     halfmove_clock_ = 0;
     fullmove_number_ = 1;
     hash_ = 0;
+    pawn_hash_ = 0;
     history_.clear();
 }
 
@@ -114,7 +115,9 @@ void Position::put_piece(Piece p, Square s) {
     board_[s] = p;
     by_color_[static_cast<uint8_t>(p) / 6U] |= b;
     by_type_[static_cast<uint8_t>(p) % 6U] |= b;
-    hash_ ^= Z_PIECE[static_cast<uint8_t>(p)][s];
+    uint64_t zp = Z_PIECE[static_cast<uint8_t>(p)][s];
+    hash_ ^= zp;
+    if (piece_type(p) == PAWN) pawn_hash_ ^= zp;
 }
 
 void Position::remove_piece(Square s) {
@@ -124,7 +127,24 @@ void Position::remove_piece(Square s) {
     board_[s] = NO_PIECE;
     by_color_[static_cast<uint8_t>(p) / 6U] &= ~b;
     by_type_[static_cast<uint8_t>(p) % 6U] &= ~b;
-    hash_ ^= Z_PIECE[static_cast<uint8_t>(p)][s];
+    uint64_t zp = Z_PIECE[static_cast<uint8_t>(p)][s];
+    hash_ ^= zp;
+    if (piece_type(p) == PAWN) pawn_hash_ ^= zp;
+}
+
+uint64_t Position::compute_pawn_hash_from_scratch() const {
+    uint64_t h = 0;
+    Bitboard wp = pieces(WHITE, PAWN);
+    while (wp) {
+        Square s = pop_lsb(wp);
+        h ^= Z_PIECE[static_cast<uint8_t>(W_PAWN)][s];
+    }
+    Bitboard bp = pieces(BLACK, PAWN);
+    while (bp) {
+        Square s = pop_lsb(bp);
+        h ^= Z_PIECE[static_cast<uint8_t>(B_PAWN)][s];
+    }
+    return h;
 }
 
 uint64_t Position::compute_hash_from_scratch() const {
@@ -264,6 +284,7 @@ bool Position::set_fen(std::string_view fen) {
     }
 
     tmp.hash_ = tmp.compute_hash_from_scratch();
+    tmp.pawn_hash_ = tmp.compute_pawn_hash_from_scratch();
     *this = std::move(tmp);
     return true;
 }
@@ -307,6 +328,17 @@ std::string Position::to_fen() const {
     return oss.str();
 }
 
+Bitboard Position::attackers_to(Square sq, Bitboard occ) const {
+    Bitboard diag = pieces(BISHOP) | pieces(QUEEN);
+    Bitboard ortho = pieces(ROOK) | pieces(QUEEN);
+    return (bb::pawn_attacks(BLACK, sq) & pieces(WHITE, PAWN)) |
+           (bb::pawn_attacks(WHITE, sq) & pieces(BLACK, PAWN)) |
+           (bb::knight_attacks(sq) & pieces(KNIGHT)) |
+           (bb::king_attacks(sq) & pieces(KING)) |
+           (bb::bishop_attacks(sq, occ) & diag) |
+           (bb::rook_attacks(sq, occ) & ortho);
+}
+
 bool Position::is_square_attacked(Square sq, Color by) const {
     Bitboard occ = pieces();
     if (bb::pawn_attacks(~by, sq) & pieces(by, PAWN)) return true;
@@ -328,6 +360,7 @@ void Position::make_move(Move m, DirtyList* dirty) {
     undo.ep_sq = ep_sq_;
     undo.halfmove_clock = halfmove_clock_;
     undo.hash = hash_;
+    undo.pawn_hash = pawn_hash_;
 
     Square from = move_from(m);
     Square to = move_to(m);
@@ -460,6 +493,7 @@ void Position::unmake_move() {
     ep_sq_ = undo.ep_sq;
     halfmove_clock_ = undo.halfmove_clock;
     hash_ = undo.hash;
+    pawn_hash_ = undo.pawn_hash;
 }
 
 void Position::make_null_move() {
@@ -470,6 +504,7 @@ void Position::make_null_move() {
     undo.ep_sq = ep_sq_;
     undo.halfmove_clock = halfmove_clock_;
     undo.hash = hash_;
+    undo.pawn_hash = pawn_hash_;
     history_.push_back(undo);
 
     if (ep_sq_ != NO_SQ) {
@@ -491,6 +526,7 @@ void Position::unmake_null_move() {
     ep_sq_ = undo.ep_sq;
     halfmove_clock_ = undo.halfmove_clock;
     hash_ = undo.hash;
+    pawn_hash_ = undo.pawn_hash;
 }
 
 bool Position::is_repetition(int search_ply) const {

@@ -34,6 +34,7 @@ struct UndoState {
     Square ep_sq = NO_SQ;
     int halfmove_clock = 0;
     uint64_t hash = 0;
+    uint64_t pawn_hash = 0;
 };
 
 class Position {
@@ -68,7 +69,9 @@ public:
     int halfmove_clock() const { return halfmove_clock_; }
     int fullmove_number() const { return fullmove_number_; }
     uint64_t hash() const { return hash_; }
+    uint64_t pawn_hash() const { return pawn_hash_; }
 
+    Bitboard attackers_to(Square sq, Bitboard occ) const;
     bool is_square_attacked(Square sq, Color by) const;
     bool in_check(Color c) const { return is_square_attacked(king_sq(c), ~c); }
     bool in_check() const { return in_check(stm_); }
@@ -84,6 +87,7 @@ public:
     }
 
     uint64_t compute_hash_from_scratch() const;
+    uint64_t compute_pawn_hash_from_scratch() const;
     size_t history_size() const { return history_.size(); }
 
 private:
@@ -102,6 +106,7 @@ private:
     int halfmove_clock_ = 0;
     int fullmove_number_ = 1;
     uint64_t hash_ = 0;
+    uint64_t pawn_hash_ = 0;
     std::vector<UndoState> history_;
 };
 
