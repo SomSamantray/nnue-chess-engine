@@ -3,6 +3,7 @@
 #include "position.hpp"
 #include "types.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -21,14 +22,45 @@ struct NNUEHeader {
     uint32_t payload_crc32;
 };
 
+struct NNUEHeaderV2 {
+    char magic[8];
+    uint32_t version;
+    uint32_t input_size;
+    uint32_t king_buckets;
+    uint32_t hidden_size;
+    uint32_t output_buckets;
+    uint32_t qa;
+    uint32_t qb;
+    uint32_t scale;
+    uint32_t payload_crc32;
+};
+
 static_assert(sizeof(NNUEHeader) == 36, "NNUEHeader must be 36 bytes");
+static_assert(sizeof(NNUEHeaderV2) == 44, "NNUEHeaderV2 must be 44 bytes");
 
 constexpr uint32_t NNUE_VERSION = 1;
+constexpr uint32_t NNUE_V2_VERSION = 2;
 constexpr int NNUE_INPUT_SIZE = 768;
 constexpr int NNUE_HIDDEN_SIZE = 512;
+constexpr int NNUE_V2_KING_BUCKETS = 8;
+constexpr int NNUE_V2_HIDDEN_SIZE = 1024;
+constexpr int NNUE_V2_OUTPUT_BUCKETS = 8;
+constexpr int NNUE_MAX_HIDDEN_SIZE = 1024;
 constexpr int NNUE_QA = 255;
 constexpr int NNUE_QB = 64;
 constexpr int NNUE_SCALE = 400;
+
+// 8 horizontal-symmetric king buckets (perspective-oriented: a1=0 .. h8=63).
+constexpr std::array<int, 64> NNUE_V2_KING_BUCKET_MAP = {
+    0, 1, 2, 3, 3, 2, 1, 0,
+    4, 4, 5, 5, 5, 5, 4, 4,
+    6, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 6,
+    7, 7, 7, 7, 7, 7, 7, 7,
+    7, 7, 7, 7, 7, 7, 7, 7,
+    7, 7, 7, 7, 7, 7, 7, 7,
+    7, 7, 7, 7, 7, 7, 7, 7,
+};
 
 inline int nnue_feature_index(Color perspective, Piece piece, Square sq) {
     Color pc = piece_color(piece);
@@ -38,11 +70,50 @@ inline int nnue_feature_index(Color perspective, Piece piece, Square sq) {
     return color_offset + pt * 64 + s;
 }
 
+inline int nnue_v2_king_bucket(Color perspective, Square king_sq) {
+    int oriented = (perspective == WHITE) ? static_cast<int>(king_sq)
+                                          : static_cast<int>(mirror_square(king_sq));
+    return NNUE_V2_KING_BUCKET_MAP[static_cast<size_t>(oriented)];
+}
+
+inline bool nnue_v2_king_mirror(Square king_sq) {
+    return (static_cast<int>(king_sq) & 7) >= 4;
+}
+
+inline int nnue_v2_feature_index(Color perspective, Piece piece, Square sq,
+                                 int king_bucket, bool h_mirror) {
+    Color pc = piece_color(piece);
+    int pt = static_cast<int>(piece_type(piece));
+    int s = (perspective == WHITE) ? static_cast<int>(sq) : static_cast<int>(mirror_square(sq));
+    if (h_mirror) s ^= 7;
+    int color_offset = (pc == perspective) ? 0 : 384;
+    return king_bucket * NNUE_INPUT_SIZE + color_offset + pt * 64 + s;
+}
+
+inline int nnue_output_bucket(int piece_count, int num_buckets) {
+    if (num_buckets <= 1) return 0;
+    return std::clamp((piece_count - 2) / 4, 0, num_buckets - 1);
+}
+
 uint32_t compute_crc32(const uint8_t* data, size_t len);
 
 struct alignas(64) NNUEAccumulator {
-    std::array<int16_t, NNUE_HIDDEN_SIZE> white{};
-    std::array<int16_t, NNUE_HIDDEN_SIZE> black{};
+    std::array<int16_t, NNUE_MAX_HIDDEN_SIZE> white{};
+    std::array<int16_t, NNUE_MAX_HIDDEN_SIZE> black{};
+    int white_bucket = 0;
+    int black_bucket = 0;
+    bool white_mirror = false;
+    bool black_mirror = false;
+    int piece_count = 32;
+};
+
+struct alignas(64) NNUEStackEntry {
+    NNUEAccumulator acc{};
+    DirtyList dirty{};
+    Square wk = NO_SQ;
+    Square bk = NO_SQ;
+    int piece_count = 32;
+    bool computed = false;
 };
 
 class NNUENetwork {
@@ -54,24 +125,39 @@ public:
     void unload();
 
     bool is_loaded() const { return loaded_; }
+    uint32_t version() const { return version_; }
+    int hidden_size() const { return hidden_size_; }
+    int king_buckets() const { return king_buckets_; }
+    int output_buckets() const { return output_buckets_; }
     const std::string& loaded_path() const { return loaded_path_; }
 
     void refresh_accumulator(const Position& pos, NNUEAccumulator& acc) const;
+    void refresh_perspective(const Position& pos, Color perspective, int16_t* acc_out,
+                             int king_bucket, bool h_mirror) const;
+    void apply_dirty_perspective(const int16_t* prev, int16_t* next, Color perspective,
+                                 const DirtyList& dirty, int king_bucket, bool h_mirror) const;
     void update_accumulator(const NNUEAccumulator& prev, NNUEAccumulator& next,
-                            const DirtyList& dirty) const;
+                            const Position& pos, const DirtyList& dirty) const;
     int evaluate_accumulator(const NNUEAccumulator& acc, Color stm) const;
     int evaluate_position(const Position& pos) const;
 
 private:
     void add_feature(int16_t* acc, int feature_idx) const;
     void sub_feature(int16_t* acc, int feature_idx) const;
+    void sub_add_feature(const int16_t* prev, int16_t* next, int sub_idx, int add_idx) const;
+    void sub_sub_add_feature(const int16_t* prev, int16_t* next, int sub1, int sub2, int add1) const;
 
     bool loaded_ = false;
+    bool fast_i16_out_ = false;
+    uint32_t version_ = NNUE_VERSION;
+    int hidden_size_ = NNUE_HIDDEN_SIZE;
+    int king_buckets_ = 1;
+    int output_buckets_ = 1;
     std::string loaded_path_;
-    std::vector<int16_t> ft_weights_;   // [768 * 512]
-    std::array<int16_t, NNUE_HIDDEN_SIZE> ft_bias_{};
-    std::array<int16_t, 2 * NNUE_HIDDEN_SIZE> out_weights_{};
-    int32_t out_bias_ = 0;
+    std::vector<int16_t> ft_weights_;  // [king_buckets * 768 * hidden_size]
+    std::array<int16_t, NNUE_MAX_HIDDEN_SIZE> ft_bias_{};
+    std::vector<int16_t> out_weights_;  // [output_buckets * 2 * hidden_size]
+    std::vector<int32_t> out_bias_;     // [output_buckets]
 };
 
 class NNUEStack {
@@ -79,15 +165,13 @@ public:
     NNUEStack();
 
     void reset(const NNUENetwork& net, const Position& pos);
-    void push_apply(const NNUENetwork& net, const DirtyList& dirty);
+    void push_apply(const NNUENetwork& net, const Position& pos, const DirtyList& dirty);
     void pop();
-    const NNUEAccumulator& top() const { return stack_[top_idx_]; }
-    int evaluate(const NNUENetwork& net, Color stm) const {
-        return net.evaluate_accumulator(stack_[top_idx_], stm);
-    }
+    void materialize(const NNUENetwork& net, const Position& pos);
+    int evaluate(const NNUENetwork& net, const Position& pos);
 
 private:
-    std::vector<NNUEAccumulator> stack_;
+    std::vector<NNUEStackEntry> stack_;
     size_t top_idx_ = 0;
 };
 

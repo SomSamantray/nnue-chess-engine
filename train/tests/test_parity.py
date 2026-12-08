@@ -95,6 +95,56 @@ class TestTrainerAndParity(unittest.TestCase):
                     msg=f"Quantized NNUE parity mismatch on {fen}: py={py_cp} vs cpp={cpp_cp}",
                 )
 
+    def test_smoke_train_v2_resume_and_exact_cpp_parity(self) -> None:
+        v2_fens = TEST_FENS + [
+            # Castled kings & horizontal mirror flips across files a-d vs e-h + varying output buckets
+            "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w - - 4 4",
+            "2kr3r/ppp2ppp/2n1b3/3p4/3P4/2N1B3/PPP2PPP/2KR3R b - - 0 12",
+            "6k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 30",
+            "1k6/1pp5/8/8/4K3/8/8/8 b - - 0 40",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            shard_dir = tdp / "shards"
+            out_dir = tdp / "out_v2"
+            generate_synthetic_shards(shard_dir, num_records=4096, shard_size=2048)
+
+            s1 = train_nnue(
+                shard_dir=shard_dir,
+                output_dir=out_dir,
+                preset_name="smoke",
+                arch="v2",
+                epochs_override=2,
+                wdl_lambda_end=0.5,
+            )
+            self.assertEqual(s1["epochs_completed"], 2)
+            ckpt = Path(s1["checkpoint_path"])
+            nnue_path = Path(s1["nnue_path"])
+            self.assertTrue(ckpt.exists())
+            self.assertTrue(nnue_path.exists())
+
+            s2 = train_nnue(
+                shard_dir=shard_dir,
+                output_dir=out_dir,
+                preset_name="smoke",
+                arch="v2",
+                epochs_override=3,
+                wdl_lambda_end=0.5,
+                resume_checkpoint=ckpt,
+            )
+            self.assertEqual(s2["epochs_completed"], 1)
+
+            raw_bytes = nnue_path.read_bytes()
+            cpp_evals = query_cpp_nnue_evals(nnue_path, v2_fens)
+            self.assertEqual(len(cpp_evals), len(v2_fens))
+            for fen, cpp_cp in zip(v2_fens, cpp_evals):
+                py_cp = quantized_eval_fen(raw_bytes, fen)
+                self.assertEqual(
+                    py_cp,
+                    cpp_cp,
+                    msg=f"Quantized NNUEV2 parity mismatch on {fen}: py={py_cp} vs cpp={cpp_cp}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

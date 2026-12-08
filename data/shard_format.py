@@ -48,6 +48,23 @@ class PositionRecord:
     stm: int  # 0=WHITE, 1=BLACK
 
 
+NNUE_V2_KING_BUCKETS = 8
+NNUE_V2_OUTPUT_BUCKETS = 8
+NNUE_V2_KING_BUCKET_MAP = np.array(
+    [
+        0, 1, 2, 3, 3, 2, 1, 0,
+        4, 4, 5, 5, 5, 5, 4, 4,
+        6, 6, 6, 6, 6, 6, 6, 6,
+        6, 6, 6, 6, 6, 6, 6, 6,
+        7, 7, 7, 7, 7, 7, 7, 7,
+        7, 7, 7, 7, 7, 7, 7, 7,
+        7, 7, 7, 7, 7, 7, 7, 7,
+        7, 7, 7, 7, 7, 7, 7, 7,
+    ],
+    dtype=np.int64,
+)
+
+
 def nnue_feature_index(perspective: int, piece_code: int, sq: int) -> int:
     """Must match C++ `nnue_feature_index` bit-for-bit."""
     pc = 0 if piece_code < 6 else 1
@@ -55,6 +72,34 @@ def nnue_feature_index(perspective: int, piece_code: int, sq: int) -> int:
     s = sq if perspective == 0 else (sq ^ 56)
     color_offset = 0 if pc == perspective else 384
     return color_offset + pt * 64 + s
+
+
+def nnue_v2_king_bucket(perspective: int, king_sq: int) -> int:
+    oriented = king_sq if perspective == 0 else (king_sq ^ 56)
+    return int(NNUE_V2_KING_BUCKET_MAP[oriented])
+
+
+def nnue_v2_king_mirror(king_sq: int) -> bool:
+    return (king_sq & 7) >= 4
+
+
+def nnue_v2_feature_index(
+    perspective: int, piece_code: int, sq: int, king_bucket: int, h_mirror: bool
+) -> int:
+    """Must match C++ `nnue_v2_feature_index` bit-for-bit."""
+    pc = 0 if piece_code < 6 else 1
+    pt = piece_code % 6
+    s = sq if perspective == 0 else (sq ^ 56)
+    if h_mirror:
+        s ^= 7
+    color_offset = 0 if pc == perspective else 384
+    return king_bucket * 768 + color_offset + pt * 64 + s
+
+
+def nnue_output_bucket(piece_count: int, num_buckets: int = NNUE_V2_OUTPUT_BUCKETS) -> int:
+    if num_buckets <= 1:
+        return 0
+    return max(0, min(num_buckets - 1, (piece_count - 2) // 4))
 
 
 def parse_fen_pieces(fen: str) -> Tuple[List[Tuple[int, int]], int]:
@@ -210,3 +255,74 @@ def decode_batch_features(records: np.ndarray) -> Tuple[np.ndarray, np.ndarray, 
     scores = records["score"].astype(np.float32)
     results = records["result"].astype(np.float32) * 0.5
     return us_indices, them_indices, offsets, scores, results
+
+
+def decode_batch_features_v2(
+    records: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Decode WBIN_DTYPE records into NNUEV2 (King Buckets + H-Mirror + Output Buckets) inputs."""
+    n = len(records)
+    if n == 0:
+        empty_i64 = np.empty(0, dtype=np.int64)
+        empty_f32 = np.empty(0, dtype=np.float32)
+        return empty_i64, empty_i64, empty_i64, empty_i64, empty_f32, empty_f32
+
+    occ_bytes = np.ascontiguousarray(records["occ"]).view(np.uint8).reshape(n, 8)
+    bits = np.unpackbits(occ_bytes, axis=1, bitorder="little")
+    counts = bits.sum(axis=1, dtype=np.int64)
+    total = int(counts.sum())
+
+    offsets = np.empty(n, dtype=np.int64)
+    offsets[0] = 0
+    if n > 1:
+        np.cumsum(counts[:-1], out=offsets[1:])
+
+    row_ids, squares = np.nonzero(bits)
+
+    pbytes = records["pieces"]
+    nibbles = np.empty((n, 32), dtype=np.uint8)
+    nibbles[:, 0::2] = pbytes & 0x0F
+    nibbles[:, 1::2] = (pbytes >> 4) & 0x0F
+
+    within_idx = np.arange(total, dtype=np.int64) - np.repeat(offsets, counts)
+    piece_codes = nibbles[row_ids, within_idx].astype(np.int64)
+
+    # Locate white king (code 5) and black king (code 11) per row
+    wk_sq = np.zeros(n, dtype=np.int64)
+    bk_sq = np.zeros(n, dtype=np.int64)
+    wk_mask = piece_codes == 5
+    bk_mask = piece_codes == 11
+    wk_sq[row_ids[wk_mask]] = squares[wk_mask]
+    bk_sq[row_ids[bk_mask]] = squares[bk_mask]
+
+    stm_row = records["stm"].astype(np.int64)
+    us_ksq_row = np.where(stm_row == 0, wk_sq, bk_sq)
+    th_ksq_row = np.where(stm_row == 0, bk_sq, wk_sq)
+
+    us_oriented_k = np.where(stm_row == 0, us_ksq_row, us_ksq_row ^ 56)
+    th_oriented_k = np.where(stm_row == 0, th_ksq_row ^ 56, th_ksq_row)
+
+    us_bucket_piece = np.repeat(NNUE_V2_KING_BUCKET_MAP[us_oriented_k], counts)
+    th_bucket_piece = np.repeat(NNUE_V2_KING_BUCKET_MAP[th_oriented_k], counts)
+    us_mirror_piece = np.repeat((us_ksq_row & 7) >= 4, counts)
+    th_mirror_piece = np.repeat((th_ksq_row & 7) >= 4, counts)
+
+    stm_per_piece = np.repeat(stm_row, counts)
+    pc = (piece_codes >= 6).astype(np.int64)
+    pt = piece_codes % 6
+
+    us_sq = np.where(stm_per_piece == 0, squares, squares ^ 56)
+    us_sq = np.where(us_mirror_piece, us_sq ^ 7, us_sq)
+    us_color_off = np.where(pc == stm_per_piece, 0, 384)
+    us_indices = us_bucket_piece * 768 + us_color_off + pt * 64 + us_sq
+
+    them_persp = 1 - stm_per_piece
+    them_sq = np.where(them_persp == 0, squares, squares ^ 56)
+    them_sq = np.where(th_mirror_piece, them_sq ^ 7, them_sq)
+    them_color_off = np.where(pc == them_persp, 0, 384)
+    them_indices = th_bucket_piece * 768 + them_color_off + pt * 64 + them_sq
+
+    out_buckets = np.clip((counts - 2) // 4, 0, NNUE_V2_OUTPUT_BUCKETS - 1).astype(np.int64)
+    scores = records["score"].astype(np.float32)
+    results = records["result"].astype(np.float32) * 0.5
+    return us_indices, them_indices, offsets, out_buckets, scores, results

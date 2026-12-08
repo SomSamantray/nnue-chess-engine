@@ -1,0 +1,21 @@
+{
+  "arch": "v2",
+  "preset": {
+    "name": "t4",
+    "batch_size": 16384,
+    "amp_dtype": "float16",
+    "num_workers": 2,
+    "epochs": 40,
+    "lr": 0.001,
+    "min_lr": 1e-05,
+    "weight_decay": 1e-06,
+    "wdl_lambda": 0.25,
+    "max_wall_hours": 8.5
+  },
+  "device": "cuda",
+  "epochs_completed": 0,
+  "best_val_loss": 0.011651350401069334,
+  "nnue_path": "/content/run_out_v2/best_v2.nnue",
+  "checkpoint_path": "/content/run_out_v2/latest_checkpoint.pt",
+  "history": []
+}

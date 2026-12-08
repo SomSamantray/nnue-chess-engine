@@ -324,43 +324,93 @@ def stream_bullet_zst_url_to_wbin(
     shard_size: int = 2_000_000,
     max_abs_score: int = 10000,
 ) -> dict:
-    """Stream-decompress a remote `.bullet.bin.zst` URL directly into `.wbin` shards."""
+    """Stream-decompress one or more comma-separated `.bullet.bin.zst` URLs into `.wbin` shards."""
+    urls = [u.strip() for u in url.split(",") if u.strip()]
+    if not urls:
+        raise ValueError("At least one URL is required for bullet-zst-url streaming")
     if not shutil.which("curl") or not shutil.which("zstd"):
         raise RuntimeError("Both `curl` and `zstd` are required for bullet-zst-url streaming")
 
-    curl_proc = subprocess.Popen(
-        ["curl", "-fsSL", url],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    assert curl_proc.stdout is not None
-    zstd_proc = subprocess.Popen(
-        ["zstd", "-d", "--stdout"],
-        stdin=curl_proc.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    curl_proc.stdout.close()
-    assert zstd_proc.stdout is not None
-    try:
-        return convert_bullet_stream_to_wbin(
-            zstd_proc.stdout,
-            output_dir=output_dir,
+    if len(urls) == 1:
+        curl_proc = subprocess.Popen(
+            ["curl", "-fsSL", urls[0]],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        assert curl_proc.stdout is not None
+        zstd_proc = subprocess.Popen(
+            ["zstd", "-d", "--stdout"],
+            stdin=curl_proc.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        curl_proc.stdout.close()
+        assert zstd_proc.stdout is not None
+        try:
+            return convert_bullet_stream_to_wbin(
+                zstd_proc.stdout,
+                output_dir=output_dir,
+                shard_size=shard_size,
+                max_abs_score=max_abs_score,
+                limit=limit,
+            )
+        finally:
+            for p in (zstd_proc, curl_proc):
+                try:
+                    p.terminate()
+                    p.wait(timeout=5)
+                except Exception:
+                    try:
+                        p.kill()
+                        p.wait(timeout=3)
+                    except Exception:
+                        pass
+
+    # Multi-URL streaming: stream each URL sequentially and renumber into one unified manifest.
+    output_dir.mkdir(parents=True, exist_ok=True)
+    remaining = limit
+    shard_idx = 0
+    total_written = 0
+    total_skipped = 0
+    all_shards = []
+
+    for u in urls:
+        if remaining <= 0:
+            break
+        sub_dir = output_dir / f"_tmp_url_{shard_idx}"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        sub_manifest = stream_bullet_zst_url_to_wbin(
+            url=u,
+            output_dir=sub_dir,
+            limit=remaining,
             shard_size=shard_size,
             max_abs_score=max_abs_score,
-            limit=limit,
         )
-    finally:
-        for p in (zstd_proc, curl_proc):
-            try:
-                p.terminate()
-                p.wait(timeout=5)
-            except Exception:
-                try:
-                    p.kill()
-                    p.wait(timeout=3)
-                except Exception:
-                    pass
+        for sh in sub_manifest["shards"]:
+            src = sub_dir / sh["file"]
+            dst_name = f"shard_{shard_idx:04d}.wbin"
+            src.replace(output_dir / dst_name)
+            all_shards.append({
+                "file": dst_name,
+                "records": sh["records"],
+                "bytes": sh["bytes"],
+                "sha256": sh["sha256"],
+            })
+            shard_idx += 1
+        total_written += sub_manifest["total_records"]
+        total_skipped += sub_manifest["skipped"]
+        remaining = max(0, limit - total_written)
+        shutil.rmtree(sub_dir, ignore_errors=True)
+
+    manifest = {
+        "format": "wbin-v1",
+        "record_bytes": RECORD_SIZE,
+        "total_records": total_written,
+        "skipped": total_skipped,
+        "shards": all_shards,
+    }
+    (output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
 
 
 def generate_synthetic_shards(

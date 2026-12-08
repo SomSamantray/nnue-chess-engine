@@ -1,0 +1,12 @@
+{
+  "wins": 10,
+  "draws": 11,
+  "losses": 19,
+  "total_games": 40,
+  "score_ratio": 0.3875,
+  "elo_diff": -79.5,
+  "ci95_low": -181.5,
+  "ci95_high": 10.2,
+  "crashes": 0,
+  "forfeits": 0
+}

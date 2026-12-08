@@ -1,4 +1,4 @@
-"""High-throughput memory-mapped .wbin dataset loader for PyTorch NNUE training."""
+"""High-throughput memory-mapped .wbin dataset loader for PyTorch NNUE training (v1 & v2)."""
 
 from __future__ import annotations
 
@@ -15,15 +15,16 @@ DATA_DIR = REPO_ROOT / "data"
 if str(DATA_DIR) not in sys.path:
     sys.path.insert(0, str(DATA_DIR))
 
-from shard_format import WBIN_DTYPE, decode_batch_features
+from shard_format import WBIN_DTYPE, decode_batch_features, decode_batch_features_v2
 
 
 class WbinBatchDataset(IterableDataset):
     """Yields pre-collated EmbeddingBag batches directly from memory-mapped .wbin shards.
 
-    Each yielded item is a tuple:
+    When arch == 'v1', yields:
       (us_indices, them_indices, offsets, scores, results)
-    already sized to `batch_size`, avoiding Python per-sample collate overhead.
+    When arch == 'v2', yields:
+      (us_indices, them_indices, offsets, out_buckets, scores, results)
     """
 
     def __init__(
@@ -34,14 +35,18 @@ class WbinBatchDataset(IterableDataset):
         seed: int = 20261207,
         chunk_batches: int = 32,
         drop_last: bool = False,
+        arch: str = "v1",
     ) -> None:
         super().__init__()
+        if arch not in ("v1", "v2"):
+            raise ValueError(f"Unsupported NNUE arch: {arch!r}")
         self.shard_paths = [Path(p) for p in shard_paths]
         self.batch_size = batch_size
         self.shuffle = shuffle
         self.seed = seed
         self.chunk_batches = max(1, chunk_batches)
         self.drop_last = drop_last
+        self.arch = arch
         self.epoch = 0
 
     def set_epoch(self, epoch: int) -> None:
@@ -53,9 +58,7 @@ class WbinBatchDataset(IterableDataset):
             return list(self.shard_paths)
         return [p for i, p in enumerate(self.shard_paths) if i % info.num_workers == info.id]
 
-    def __iter__(
-        self,
-    ) -> Iterator[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]:
+    def __iter__(self) -> Iterator[Tuple[torch.Tensor, ...]]:
         worker = get_worker_info()
         worker_id = worker.id if worker is not None else 0
         rng = np.random.default_rng(self.seed + self.epoch * 9973 + worker_id * 131)
@@ -81,11 +84,22 @@ class WbinBatchDataset(IterableDataset):
                     if self.drop_last and (b_end - b_start) < self.batch_size:
                         continue
                     sub = chunk[b_start:b_end]
-                    us_idx, th_idx, offsets, scores, results = decode_batch_features(sub)
-                    yield (
-                        torch.from_numpy(us_idx),
-                        torch.from_numpy(th_idx),
-                        torch.from_numpy(offsets),
-                        torch.from_numpy(scores),
-                        torch.from_numpy(results),
-                    )
+                    if self.arch == "v2":
+                        us_idx, th_idx, offsets, out_b, scores, results = decode_batch_features_v2(sub)
+                        yield (
+                            torch.from_numpy(us_idx),
+                            torch.from_numpy(th_idx),
+                            torch.from_numpy(offsets),
+                            torch.from_numpy(out_b),
+                            torch.from_numpy(scores),
+                            torch.from_numpy(results),
+                        )
+                    else:
+                        us_idx, th_idx, offsets, scores, results = decode_batch_features(sub)
+                        yield (
+                            torch.from_numpy(us_idx),
+                            torch.from_numpy(th_idx),
+                            torch.from_numpy(offsets),
+                            torch.from_numpy(scores),
+                            torch.from_numpy(results),
+                        )
