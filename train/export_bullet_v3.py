@@ -70,9 +70,12 @@ def pack_nnue_v3_from_quantised(
             f"quantised.bin too small: expected at least {in_needed} bytes, got {len(raw_quantised)}"
         )
     trailing = raw_quantised[in_needed:]
-    if len(trailing) > 64 or any(b != 0 for b in trailing):
+    valid_zero_pad = all(b == 0 for b in trailing)
+    bullet_pattern = (b"bullet" * ((len(trailing) // 6) + 2))[: len(trailing)]
+    valid_bullet_pad = trailing == bullet_pattern
+    if len(trailing) > 64 or not (valid_zero_pad or valid_bullet_pad):
         raise ValueError(
-            f"Unexpected non-zero or oversized trailing bytes ({len(trailing)} bytes) in quantised.bin"
+            f"Unexpected trailing padding ({len(trailing)} bytes) in quantised.bin"
         )
 
     if l1b_is_i16:
