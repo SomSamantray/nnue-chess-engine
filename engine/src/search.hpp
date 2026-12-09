@@ -24,6 +24,11 @@ struct SearchParams {
     int lmr_div = 225;         // LMR table divisor * 100
     int asp_window = 35;       // Aspiration window initial half-width
     int delta_margin = 200;    // Quiescence delta pruning margin
+    int futility_margin = 120; // Quiet futility pruning margin per depth
+    int razoring_margin = 280; // Shallow razoring margin per depth
+    int probcut_margin = 200;  // ProbCut beta margin
+    int lmp_base = 3;          // Late Move Pruning base move count
+    int corrhist_weight = 128; // Multi-table correction history scale (128 = 1.0x)
 };
 
 struct SearchLimits {
@@ -76,13 +81,12 @@ private:
     int alphabeta(Position& pos, const NNUENetwork& net, int depth, int ply,
                   int alpha, int beta, bool allow_null);
     int qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha, int beta);
-    int score_move(const Position& pos, Move m, Move tt_move, int ply) const;
+    int score_capture(const Position& pos, Move m) const;
     int quiet_history_score(Color us, Piece moved_piece, Move m, int ply) const;
     void update_quiet_histories(Color us, Piece moved_piece, Move m, int ply, int bonus);
     void update_capture_history(Piece moved_piece, Square to, PieceType captured_pt, int bonus);
-    int apply_corrhist(const Position& pos, int raw_eval) const;
-    void update_corrhist(const Position& pos, int diff, int depth);
-    void pick_next_move(Move* moves, int* scores, int count, int index) const;
+    int apply_corrhist(const Position& pos, int raw_eval, int ply) const;
+    void update_corrhist(const Position& pos, int diff, int depth, int ply);
     void check_limits();
     void init_lmr_table();
 
@@ -95,8 +99,12 @@ private:
     std::array<std::array<Move, 64>, 12> countermove_{};
     std::array<std::array<std::array<int16_t, 64>, 64>, 2> history_{};
     std::array<std::array<std::array<int16_t, 6>, 64>, 12> cap_history_{};
-    std::vector<int16_t> cont_history_;  // [12 * 64 * 12 * 64]
-    std::vector<int16_t> corrhist_;      // [2 * CORRHIST_SIZE]
+    std::vector<int16_t> cont_history_;       // [12 * 64 * 12 * 64]
+    std::vector<int16_t> corrhist_;           // [2 * CORRHIST_SIZE] (pawn)
+    std::vector<int16_t> non_pawn_corrhist_;  // [2 * 2 * CORRHIST_SIZE] (stm x piece_color)
+    std::vector<int16_t> minor_corrhist_;     // [2 * CORRHIST_SIZE] (knight/bishop/king)
+    std::array<std::array<std::array<int16_t, 64>, 12>, 2> cont_corrhist_{};
+    std::array<std::array<uint64_t, 64>, 64> root_nodes_{};
     std::array<std::array<int, MAX_MOVES>, MAX_PLY> lmr_table_{};
 
     std::atomic<bool> stop_flag_{false};

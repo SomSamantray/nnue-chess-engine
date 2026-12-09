@@ -35,6 +35,8 @@ struct UndoState {
     int halfmove_clock = 0;
     uint64_t hash = 0;
     uint64_t pawn_hash = 0;
+    uint64_t non_pawn_hash[2] = {0, 0};
+    uint64_t minor_hash = 0;
 };
 
 class Position {
@@ -70,6 +72,10 @@ public:
     int fullmove_number() const { return fullmove_number_; }
     uint64_t hash() const { return hash_; }
     uint64_t pawn_hash() const { return pawn_hash_; }
+    uint64_t non_pawn_hash(Color c) const { return non_pawn_hash_[static_cast<uint8_t>(c)]; }
+    uint64_t minor_hash() const { return minor_hash_; }
+
+    bool is_pseudo_legal(Move m) const;
 
     Bitboard attackers_to(Square sq, Bitboard occ) const;
     bool is_square_attacked(Square sq, Color by) const;
@@ -88,6 +94,8 @@ public:
 
     uint64_t compute_hash_from_scratch() const;
     uint64_t compute_pawn_hash_from_scratch() const;
+    uint64_t compute_non_pawn_hash_from_scratch(Color c) const;
+    uint64_t compute_minor_hash_from_scratch() const;
     size_t history_size() const { return history_.size(); }
 
 private:
@@ -107,6 +115,8 @@ private:
     int fullmove_number_ = 1;
     uint64_t hash_ = 0;
     uint64_t pawn_hash_ = 0;
+    std::array<uint64_t, 2> non_pawn_hash_{};
+    uint64_t minor_hash_ = 0;
     std::vector<UndoState> history_;
 };
 

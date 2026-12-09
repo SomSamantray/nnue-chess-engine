@@ -1,8 +1,10 @@
 #include "../src/movegen.hpp"
 #include "../src/position.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -110,5 +112,51 @@ int main() {
         }
     }
     std::cout << "PASS: malformed FEN rejection\n";
+
+    // Staged movegen parity: generate_captures() U generate_quiets() == generate_pseudo_legal()
+    // and Position::is_pseudo_legal() agrees on all valid + sampled invalid moves.
+    {
+        const char* check_fens[] = {
+            Position::STARTPOS_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+            "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+        };
+        for (const char* fen : check_fens) {
+            Position pos;
+            if (!pos.set_fen(fen)) return 1;
+            Move all_m[MAX_MOVES], cap_m[MAX_MOVES], quiet_m[MAX_MOVES];
+            int n_all = generate_pseudo_legal(pos, all_m, false);
+            int n_cap = generate_captures(pos, cap_m, true);
+            int n_q = generate_quiets(pos, quiet_m);
+            std::set<Move> s_all(all_m, all_m + n_all);
+            std::set<Move> s_split(cap_m, cap_m + n_cap);
+            s_split.insert(quiet_m, quiet_m + n_q);
+            if (n_cap + n_q != n_all || s_all != s_split) {
+                std::cerr << "FAIL: staged movegen mismatch on " << fen << "\n";
+                return 1;
+            }
+            for (Move m : s_all) {
+                if (!pos.is_pseudo_legal(m)) {
+                    std::cerr << "FAIL: is_pseudo_legal rejected valid move on " << fen << "\n";
+                    return 1;
+                }
+            }
+            // Test all 16 flags across sampled square pairs for false positives
+            for (uint32_t raw = 1; raw < 65536; raw += 7) {
+                Move m = static_cast<Move>(raw);
+                bool expected = s_all.count(m) > 0;
+                bool got = pos.is_pseudo_legal(m);
+                if (got != expected) {
+                    std::cerr << "FAIL: is_pseudo_legal mismatch raw=" << raw
+                              << " expected=" << expected << " got=" << got << " on " << fen << "\n";
+                    return 1;
+                }
+            }
+        }
+        std::cout << "PASS: staged movegen union parity & is_pseudo_legal exactness\n";
+    }
     return 0;
 }

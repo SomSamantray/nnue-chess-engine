@@ -219,8 +219,11 @@ int main() {
             Move m = legal[rng % static_cast<uint32_t>(n)];
             pos.make_move(m, &dirty);
             stack.push_apply(net, pos, dirty);
-            if (pos.pawn_hash() != pos.compute_pawn_hash_from_scratch()) {
-                std::cerr << "FAIL: incremental pawn_hash mismatch at step " << step << "\n";
+            if (pos.pawn_hash() != pos.compute_pawn_hash_from_scratch() ||
+                pos.non_pawn_hash(WHITE) != pos.compute_non_pawn_hash_from_scratch(WHITE) ||
+                pos.non_pawn_hash(BLACK) != pos.compute_non_pawn_hash_from_scratch(BLACK) ||
+                pos.minor_hash() != pos.compute_minor_hash_from_scratch()) {
+                std::cerr << "FAIL: incremental hash (pawn/non_pawn/minor) mismatch at step " << step << "\n";
                 return 1;
             }
             if ((step % 5) == 4) {

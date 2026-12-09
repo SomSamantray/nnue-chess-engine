@@ -331,12 +331,26 @@ def main() -> None:
         print(" ".join(cmd))
         return
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    chunks = []
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    ) as proc:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            chunks.append(line)
+            if any(k in line for k in ("Score of", "Elo:", "LLR:", "Games:", "H1 was", "H0 was", "Warning", "Error")):
+                sys.stderr.write(line)
+                sys.stderr.flush()
+        returncode = proc.wait()
+    combined = "".join(chunks)
     res = parse_fastchess_output(
         combined,
         use_sprt=not args.no_sprt,
-        returncode=proc.returncode,
+        returncode=returncode,
         command=cmd,
     )
     payload = json.dumps(asdict(res), indent=2)
@@ -344,9 +358,9 @@ def main() -> None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(payload + "\n", encoding="utf-8")
     print(payload)
-    if proc.returncode != 0:
+    if returncode != 0:
         sys.stderr.write(combined[-2000:])
-        sys.exit(proc.returncode)
+        sys.exit(returncode)
 
 
 if __name__ == "__main__":
