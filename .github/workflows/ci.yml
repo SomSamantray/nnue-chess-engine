@@ -22,9 +22,9 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch numpy
 
-      - name: Build C++20 engine (Release + Perft + UCI + ASan/UBSan)
+      - name: Build C++20 engine (Release + Perft + UCI + ASan/UBSan + TSan)
         run: |
-          make -C engine clean release test-perft test-uci test-sanitizers CXX=g++
+          make -C engine clean release test-perft test-uci test-sanitizers test-tsan CXX=g++
 
       - name: Run WDL binary shard pipeline tests
         run: python3 -m unittest discover -s data/tests -v

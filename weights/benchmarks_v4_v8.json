@@ -1,0 +1,136 @@
+{
+  "release": "v4-to-v8-pipeline",
+  "date": "2026-12-10",
+  "selected_production_network": "weights/best_v3.nnue",
+  "colab_t4_training": {
+    "trainer": "jw1912/bullet (CUDA)",
+    "architecture": "(768 x 16 mirrored King Buckets -> 1024) x 2 -> Pairwise CReLU (512 pairs/side) -> 8 Output Buckets (QA=255, QB=64, SCALE=400, virtual 768 factoriser folded on export)",
+    "gpu": "NVIDIA Tesla T4",
+    "dataset": "linrock/bullet-training-data S2 (shards iter-1..3)",
+    "superbatches": 200,
+    "batches_per_superbatch": 610,
+    "batch_size": 16384,
+    "total_positions": 1998848000,
+    "throughput_pos_per_sec": 950000,
+    "wall_time_seconds": 2225,
+    "final_running_loss_wdl_0_50": 0.014618,
+    "exported_file": "weights/best_v3.nnue",
+    "exported_bytes": 25184332,
+    "parity_positions_checked": 7,
+    "max_parity_diff_cp": 0,
+    "teardown_verified_twice": {
+      "active_assignments": 0,
+      "usage_rate_per_hr": 0.0
+    }
+  },
+  "nps_benchmarks_bench_11": {
+    "oracle_arm64_neoverse_n1_idle": {
+      "best.nnue": { "nodes": 1030936, "nps": 1172850, "ms": 879 },
+      "best_v2.nnue": { "nodes": 944450, "nps": 757377, "ms": 1247 },
+      "best_v3.nnue": { "nodes": 775688, "nps": 825200, "ms": 940 }
+    },
+    "apple_silicon_mac": {
+      "best.nnue_pre_stack_fix": { "nodes": 1030936, "nps": 1393156, "ms": 740 },
+      "best_v2.nnue_pre_stack_fix": { "nodes": 944450, "nps": 896062, "ms": 1054 },
+      "best_v3.nnue_pre_stack_fix": { "nodes": 775688, "nps": 1065505, "ms": 728 },
+      "best_v3.nnue_post_stack_fix": { "nodes": 775688, "nps": 1762927, "ms": 440 }
+    },
+    "arm64_tc_calibration_ratios": {
+      "v3_vs_v2": 0.9163,
+      "v3_vs_v1": 0.9200
+    }
+  },
+  "fastchess_matches": {
+    "v5_vs_v3_stc_sprt": {
+      "tc": "10+0.1",
+      "bounds": [0.0, 10.0],
+      "verdict": "H1",
+      "games": 318,
+      "wins": 160,
+      "draws": 90,
+      "losses": 68,
+      "elo": 103.47,
+      "elo_err": 30.64,
+      "llr": 2.97,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "v6_4t_vs_1t_scaling": {
+      "tc": "10+0.1",
+      "verdict": "FIXED",
+      "games": 40,
+      "wins": 22,
+      "draws": 11,
+      "losses": 7,
+      "elo": 136.97,
+      "elo_err": 69.19,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "v8_best_v3_vs_best_v1_arm64_calibrated": {
+      "tc": "15+0.15",
+      "new_tc_scale": 0.9200,
+      "verdict": "FIXED",
+      "games": 100,
+      "wins": 33,
+      "draws": 44,
+      "losses": 23,
+      "elo": 34.86,
+      "elo_err": 35.20,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "v8_best_v3_vs_best_v2_arm64_calibrated": {
+      "tc": "15+0.15",
+      "new_tc_scale": 0.9163,
+      "verdict": "FIXED",
+      "games": 100,
+      "wins": 37,
+      "draws": 36,
+      "losses": 27,
+      "elo": 34.86,
+      "elo_err": 45.90,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "v8_best_v3_vs_best_v2_ltc_sample": {
+      "tc": "60+0.6",
+      "new_tc_scale": 0.9163,
+      "games": 78,
+      "wins": 19,
+      "draws": 41,
+      "losses": 18,
+      "elo": 4.45,
+      "elo_err": 40.17,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "v8_cumulative_vs_v3_ltc_sprt": {
+      "tc": "60+0.6",
+      "new_tc_scale": 0.9163,
+      "bounds": [0.0, 15.0],
+      "verdict": "H1",
+      "games": 292,
+      "wins": 102,
+      "draws": 136,
+      "losses": 54,
+      "elo": 57.64,
+      "elo_err": 22.03,
+      "llr": 2.99,
+      "forfeits": 0,
+      "note": "Exposed rare macOS 512KB std::thread stack overflow at ply 97 (2 disconnects), fixed in subsequent commit c32a07f."
+    },
+    "v8_post_stack_fix_stability_vs_v3": {
+      "tc": "4+0.04",
+      "verdict": "FIXED",
+      "games": 50,
+      "wins": 23,
+      "draws": 12,
+      "losses": 15,
+      "elo": 56.07,
+      "elo_err": 74.42,
+      "crashes": 0,
+      "forfeits": 0
+    }
+  }
+}

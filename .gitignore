@@ -25,6 +25,7 @@ weights/spsa_*.json
 eval/bin/
 eval/books/
 train/bullet/target/
+config.json
 
 # Secrets and live deployment configs (NEVER commit tokens)
 .env
