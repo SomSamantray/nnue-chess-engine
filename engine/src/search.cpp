@@ -391,7 +391,7 @@ int Searcher::qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, in
     }
 
     MovePicker picker(
-        pos, tt_move, k1, k2, cm,
+        pos, w.main_mp_scratch[ply], tt_move, k1, k2, cm,
         [&](Move m) { return score_capture(w, pos, m); },
         [&](Move m) { return quiet_history_score(w, us, pos.piece_on(move_from(m)), m, ply); },
         [&](Move m) {
@@ -579,7 +579,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
                 int pc_depth = depth - 4;
                 if (!tt_hit || tte.depth < pc_depth || tt_score >= pc_beta) {
                     MovePicker pc_picker(
-                        pos, tt_move, MOVE_NONE, MOVE_NONE, MOVE_NONE,
+                        pos, w.aux_mp_scratch[ply], tt_move, MOVE_NONE, MOVE_NONE, MOVE_NONE,
                         [&](Move m) { return score_capture(w, pos, m); },
                         [&](Move) { return 0; },
                         [&](Move m) { return see_ge(pos, m, pc_beta - static_eval); },
@@ -628,8 +628,10 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
         cm = w.countermove[static_cast<uint8_t>(w.ss[ply - 1].moved_piece)][move_to(w.ss[ply - 1].move)];
     }
 
+    MovePickerScratch& mp_scratch =
+        (excluded == MOVE_NONE) ? w.main_mp_scratch[ply] : w.aux_mp_scratch[ply];
     MovePicker picker(
-        pos, (excluded == MOVE_NONE) ? tt_move : MOVE_NONE, k1, k2, cm,
+        pos, mp_scratch, (excluded == MOVE_NONE) ? tt_move : MOVE_NONE, k1, k2, cm,
         [&](Move m) { return score_capture(w, pos, m); },
         [&](Move m) { return quiet_history_score(w, us, pos.piece_on(move_from(m)), m, ply); },
         [&](Move m) {
@@ -640,13 +642,15 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
         },
         false);
 
-    Move quiet_tried[MAX_MOVES];
-    Piece quiet_pieces[MAX_MOVES];
+    static constexpr int MAX_MALUS_QUIETS = 64;
+    static constexpr int MAX_MALUS_CAPS = 32;
+    Move quiet_tried[MAX_MALUS_QUIETS];
+    Piece quiet_pieces[MAX_MALUS_QUIETS];
     int quiet_count = 0;
 
-    Move cap_tried[MAX_MOVES];
-    Piece cap_pieces[MAX_MOVES];
-    PieceType cap_victims[MAX_MOVES];
+    Move cap_tried[MAX_MALUS_CAPS];
+    Piece cap_pieces[MAX_MALUS_CAPS];
+    PieceType cap_victims[MAX_MALUS_CAPS];
     int cap_count = 0;
 
     DirtyList dirty;
@@ -811,11 +815,11 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
             }
         }
 
-        if (quiet && quiet_count < MAX_MOVES) {
+        if (quiet && quiet_count < MAX_MALUS_QUIETS) {
             quiet_tried[quiet_count] = m;
             quiet_pieces[quiet_count] = moved_piece;
             ++quiet_count;
-        } else if (capture && cap_count < MAX_MOVES) {
+        } else if (capture && cap_count < MAX_MALUS_CAPS) {
             cap_tried[cap_count] = m;
             cap_pieces[cap_count] = moved_piece;
             cap_victims[cap_count] = captured_pt;

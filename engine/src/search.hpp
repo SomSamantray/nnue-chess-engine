@@ -1,6 +1,7 @@
 #pragma once
 
 #include "eval.hpp"
+#include "movepicker.hpp"
 #include "nnue.hpp"
 #include "position.hpp"
 #include "tt.hpp"
@@ -78,6 +79,8 @@ struct SearchWorker {
     std::vector<int16_t> minor_corrhist;     // [2 * CORRHIST_SIZE] (knight/bishop/king)
     std::array<std::array<std::array<int16_t, 64>, 12>, 2> cont_corrhist{};
     std::array<std::array<uint64_t, 64>, 64> root_nodes{};
+    std::array<MovePickerScratch, MAX_PLY + 4> main_mp_scratch{};
+    std::array<MovePickerScratch, MAX_PLY + 4> aux_mp_scratch{};
 
     uint64_t local_nodes = 0;
     std::atomic<uint64_t> nodes{0};

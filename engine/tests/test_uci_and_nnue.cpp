@@ -526,5 +526,22 @@ int main() {
         std::cout << "PASS: Lazy SMP (Threads=4) & lockless atomic TT stress test\n";
     }
 
+    // 9. Deep-ply secondary-thread stack safety (512 KB macOS std::thread stack regression test)
+    {
+        UCIEngine uci;
+        std::ostringstream out;
+        uci.process_command("setoption name Hash value 8", out);
+        // Locked endgame position that rapidly reaches ply >= 100 on std::thread
+        uci.process_command("position fen 8/p1p1p1p1/P1P1P1P1/1p1p1p1p/1P1P1P1P/8/6K1/6k1 w - - 0 1", out);
+        uci.process_command("go depth 110 nodes 30000", out);
+        uci.wait_for_search();
+        if (out.str().find("bestmove ") == std::string::npos ||
+            out.str().find("bestmove 0000") != std::string::npos) {
+            std::cerr << "FAIL: deep-ply std::thread search failed: " << out.str() << "\n";
+            return 1;
+        }
+        std::cout << "PASS: deep-ply std::thread stack safety (ply 110 locked endgame)\n";
+    }
+
     return 0;
 }

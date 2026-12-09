@@ -10,6 +10,15 @@
 
 namespace nnue_chess {
 
+// Heap-hosted per-ply scratch buffers owned by SearchWorker so deep searches
+// stay well within small secondary-thread stacks (e.g. 512 KB on macOS).
+struct MovePickerScratch {
+    Move moves[MAX_MOVES];
+    int scores[MAX_MOVES];
+    Move bad_caps[MAX_MOVES];
+    int bad_scores[MAX_MOVES];
+};
+
 // Lazy staged move picker avoiding quiet move generation & scoring on early cutoffs.
 template <typename CapScorer, typename QuietScorer, typename SeeFn>
 class MovePicker {
@@ -27,11 +36,11 @@ public:
         STAGE_DONE
     };
 
-    // Main-search constructor
-    MovePicker(const Position& pos, Move tt_move, Move killer1, Move killer2, Move countermove,
-               CapScorer cap_scorer, QuietScorer quiet_scorer, SeeFn see_ge_zero,
-               bool captures_only = false)
+    MovePicker(const Position& pos, MovePickerScratch& scratch, Move tt_move, Move killer1,
+               Move killer2, Move countermove, CapScorer cap_scorer, QuietScorer quiet_scorer,
+               SeeFn see_ge_zero, bool captures_only = false)
         : pos_(pos),
+          scratch_(scratch),
           tt_move_(tt_move),
           killer1_(killer1),
           killer2_(killer2),
@@ -60,22 +69,22 @@ public:
                     break;
                 }
                 case STAGE_GEN_CAPTURES: {
-                    int n = generate_captures(pos_, moves_, !captures_only_);
+                    int n = generate_captures(pos_, scratch_.moves, !captures_only_);
                     cap_count_ = 0;
                     bad_cap_count_ = 0;
                     for (int i = 0; i < n; ++i) {
-                        Move m = moves_[i];
+                        Move m = scratch_.moves[i];
                         if (m == tt_move_) continue;
                         int score = cap_scorer_(m);
                         bool good = is_promotion(m) ? (promo_piece_type(m) == QUEEN)
                                                     : see_ge_zero_(m);
                         if (good) {
-                            moves_[cap_count_] = m;
-                            scores_[cap_count_] = score;
+                            scratch_.moves[cap_count_] = m;
+                            scratch_.scores[cap_count_] = score;
                             ++cap_count_;
                         } else {
-                            bad_caps_[bad_cap_count_] = m;
-                            bad_scores_[bad_cap_count_] = score;
+                            scratch_.bad_caps[bad_cap_count_] = m;
+                            scratch_.bad_scores[bad_cap_count_] = score;
                             ++bad_cap_count_;
                         }
                     }
@@ -85,7 +94,7 @@ public:
                 }
                 case STAGE_GOOD_CAPTURES: {
                     if (cur_idx_ < cap_count_) {
-                        Move m = pick_best(moves_, scores_, cap_count_, cur_idx_++);
+                        Move m = pick_best(scratch_.moves, scratch_.scores, cap_count_, cur_idx_++);
                         return m;
                     }
                     stage_ = captures_only_ ? STAGE_BAD_CAPTURES : STAGE_KILLER_1;
@@ -129,15 +138,15 @@ public:
                         stage_ = STAGE_BAD_CAPTURES;
                         break;
                     }
-                    int n = generate_quiets(pos_, moves_);
+                    int n = generate_quiets(pos_, scratch_.moves);
                     quiet_count_ = 0;
                     for (int i = 0; i < n; ++i) {
-                        Move m = moves_[i];
+                        Move m = scratch_.moves[i];
                         if (m == tt_move_ || m == yielded_k1_ || m == yielded_k2_ || m == yielded_cm_) {
                             continue;
                         }
-                        moves_[quiet_count_] = m;
-                        scores_[quiet_count_] = quiet_scorer_(m);
+                        scratch_.moves[quiet_count_] = m;
+                        scratch_.scores[quiet_count_] = quiet_scorer_(m);
                         ++quiet_count_;
                     }
                     cur_idx_ = 0;
@@ -146,7 +155,7 @@ public:
                 }
                 case STAGE_QUIETS: {
                     if (!skip_quiets_ && cur_idx_ < quiet_count_) {
-                        return pick_best(moves_, scores_, quiet_count_, cur_idx_++);
+                        return pick_best(scratch_.moves, scratch_.scores, quiet_count_, cur_idx_++);
                     }
                     cur_idx_ = 0;
                     stage_ = STAGE_BAD_CAPTURES;
@@ -155,7 +164,7 @@ public:
                 case STAGE_BAD_CAPTURES: {
                     if (cur_idx_ < bad_cap_count_) {
                         last_bad_cap_ = true;
-                        return pick_best(bad_caps_, bad_scores_, bad_cap_count_, cur_idx_++);
+                        return pick_best(scratch_.bad_caps, scratch_.bad_scores, bad_cap_count_, cur_idx_++);
                     }
                     stage_ = STAGE_DONE;
                     break;
@@ -181,6 +190,7 @@ private:
     }
 
     const Position& pos_;
+    MovePickerScratch& scratch_;
     Move tt_move_;
     Move killer1_;
     Move killer2_;
@@ -196,10 +206,6 @@ private:
     bool last_bad_cap_ = false;
     Stage stage_ = STAGE_TT;
 
-    Move moves_[MAX_MOVES];
-    int scores_[MAX_MOVES];
-    Move bad_caps_[MAX_MOVES];
-    int bad_scores_[MAX_MOVES];
     int cap_count_ = 0;
     int quiet_count_ = 0;
     int bad_cap_count_ = 0;
