@@ -150,6 +150,16 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
         searcher_.params().asp_window = static_cast<int>(std::clamp<int64_t>(ival, 10, 150));
     } else if (name == "DeltaMargin" && parse_i64(value, ival)) {
         searcher_.params().delta_margin = static_cast<int>(std::clamp<int64_t>(ival, 50, 500));
+    } else if (name == "FutilityMargin" && parse_i64(value, ival)) {
+        searcher_.params().futility_margin = static_cast<int>(std::clamp<int64_t>(ival, 40, 300));
+    } else if (name == "RazoringMargin" && parse_i64(value, ival)) {
+        searcher_.params().razoring_margin = static_cast<int>(std::clamp<int64_t>(ival, 100, 600));
+    } else if (name == "ProbCutMargin" && parse_i64(value, ival)) {
+        searcher_.params().probcut_margin = static_cast<int>(std::clamp<int64_t>(ival, 80, 450));
+    } else if (name == "LMPBase" && parse_i64(value, ival)) {
+        searcher_.params().lmp_base = static_cast<int>(std::clamp<int64_t>(ival, 1, 10));
+    } else if (name == "CorrHistWeight" && parse_i64(value, ival)) {
+        searcher_.params().corrhist_weight = static_cast<int>(std::clamp<int64_t>(ival, 32, 256));
     }
 }
 
@@ -239,6 +249,11 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "option name LMRDiv type spin default 225 min 100 max 400\n"
             << "option name AspWindow type spin default 35 min 10 max 150\n"
             << "option name DeltaMargin type spin default 200 min 50 max 500\n"
+            << "option name FutilityMargin type spin default 120 min 40 max 300\n"
+            << "option name RazoringMargin type spin default 280 min 100 max 600\n"
+            << "option name ProbCutMargin type spin default 200 min 80 max 450\n"
+            << "option name LMPBase type spin default 3 min 1 max 10\n"
+            << "option name CorrHistWeight type spin default 128 min 32 max 256\n"
             << "uciok\n"
             << std::flush;
     } else if (cmd == "ucinewgame") {

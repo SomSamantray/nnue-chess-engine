@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,7 +18,14 @@ if str(EVAL_DIR) not in sys.path:
 
 from gauntlet import build_fastchess_command, compute_elo_and_ci
 from match_runner import UCIPlayerConfig, UCIProcess, play_single_game, run_match
-from tune_spsa import DEFAULT_SPECS, spsa_perturb, spsa_update
+from tune_spsa import (
+    DEFAULT_SPECS,
+    DEFAULT_TUNING_BOOK,
+    load_checkpoint,
+    save_checkpoint,
+    spsa_perturb,
+    spsa_update,
+)
 
 
 class TestEvalTools(unittest.TestCase):
@@ -50,6 +59,42 @@ class TestEvalTools(unittest.TestCase):
             self.assertNotEqual(int(round(tp[name])), int(round(tm[name])))
             self.assertGreaterEqual(updated[name], spec.min_val)
             self.assertLessEqual(updated[name], spec.max_val)
+
+    def test_spsa_expanded_specs_and_checkpoint_roundtrip(self) -> None:
+        expected = {
+            "RFPMargin",
+            "NMPBaseRed",
+            "LMRBase",
+            "LMRDiv",
+            "AspWindow",
+            "DeltaMargin",
+            "FutilityMargin",
+            "RazoringMargin",
+            "ProbCutMargin",
+            "LMPBase",
+            "CorrHistWeight",
+        }
+        self.assertEqual(set(DEFAULT_SPECS.keys()), expected)
+        self.assertEqual(DEFAULT_TUNING_BOOK.name, "tuning.epd")
+
+        with tempfile.TemporaryDirectory() as td:
+            ckpt = Path(td) / "spsa_state.json"
+            state = {
+                "iteration": 12,
+                "total_games": 240,
+                "theta": {k: s.default + 1.5 for k, s in DEFAULT_SPECS.items()},
+                "params": {k: int(round(s.default + 1.5)) for k, s in DEFAULT_SPECS.items()},
+                "history": [{"iteration": 12, "wins": 11, "draws": 6, "losses": 3}],
+            }
+            save_checkpoint(ckpt, state)
+            self.assertTrue(ckpt.exists())
+            loaded = load_checkpoint(ckpt, DEFAULT_SPECS)
+            self.assertEqual(loaded["iteration"], 12)
+            self.assertEqual(loaded["total_games"], 240)
+            self.assertEqual(len(loaded["history"]), 1)
+            for name, spec in DEFAULT_SPECS.items():
+                self.assertGreaterEqual(loaded["theta"][name], spec.min_val)
+                self.assertLessEqual(loaded["theta"][name], spec.max_val)
 
     def test_fastchess_command_construction(self) -> None:
         cmd = build_fastchess_command(

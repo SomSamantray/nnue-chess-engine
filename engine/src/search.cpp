@@ -935,15 +935,19 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
                 soft_limit_ms_ = emergency;
                 hard_limit_ms_ = emergency;
             } else {
-                int64_t overhead = 40;
+                int64_t overhead = 50;
                 int64_t usable = std::max<int64_t>(10, limits.time_ms - overhead);
                 int mtg = limits.moves_to_go > 0 ? std::clamp(limits.moves_to_go, 1, 60) : 28;
                 int64_t base = usable / mtg + (limits.inc_ms * 3) / 4;
                 soft_limit_ms_ = std::clamp<int64_t>(base, 10, std::max<int64_t>(10, usable / 3));
                 hard_limit_ms_ = std::clamp<int64_t>(base * 3, 15, std::max<int64_t>(15, (usable * 2) / 3));
                 if (limits.time_ms < 1000) {
-                    soft_limit_ms_ = std::max<int64_t>(10, limits.time_ms / 20);
-                    hard_limit_ms_ = std::max<int64_t>(15, limits.time_ms / 10);
+                    soft_limit_ms_ = std::max<int64_t>(5, limits.time_ms / 20);
+                    hard_limit_ms_ = std::max<int64_t>(10, limits.time_ms / 10);
+                }
+                if (limits.time_ms < 250) {
+                    soft_limit_ms_ = std::max<int64_t>(5, limits.time_ms / 25);
+                    hard_limit_ms_ = std::max<int64_t>(5, limits.time_ms / 12);
                 }
             }
         }

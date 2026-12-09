@@ -342,7 +342,23 @@ def main() -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
             chunks.append(line)
-            if any(k in line for k in ("Score of", "Elo:", "LLR:", "Games:", "H1 was", "H0 was", "Warning", "Error")):
+            if any(
+                k in line
+                for k in (
+                    "Score of",
+                    "Elo:",
+                    "LLR:",
+                    "Games:",
+                    "H1 was",
+                    "H0 was",
+                    "Warning",
+                    "Error",
+                    "forfeit",
+                    "loses on time",
+                    "disconnect",
+                    "illegal",
+                )
+            ):
                 sys.stderr.write(line)
                 sys.stderr.flush()
         returncode = proc.wait()
