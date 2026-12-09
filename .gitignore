@@ -20,6 +20,11 @@ venv/
 run_out/
 shards/
 weights/nnue_v2_checkpoints.zip
+weights/nnue_v3_checkpoints.zip
+weights/spsa_*.json
+eval/bin/
+eval/books/
+train/bullet/target/
 
 # Secrets and live deployment configs (NEVER commit tokens)
 .env
