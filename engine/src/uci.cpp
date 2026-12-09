@@ -261,6 +261,46 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             std::lock_guard<std::mutex> lock(out_mtx_);
             out << "perft " << depth << " " << nodes << "\n" << std::flush;
         }
+    } else if (cmd == "bench") {
+        stop_and_join();
+        int depth = 11;
+        if (tokens.size() >= 2) {
+            int64_t d = 11;
+            if (parse_i64(tokens[1], d)) {
+                depth = static_cast<int>(std::clamp<int64_t>(d, 1, 20));
+            }
+        }
+        static constexpr const char* BENCH_FENS[12] = {
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+            "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+            "r2q1rk1/1b2bppp/p2p1n2/1ppPp3/4P3/2P1BN2/PPB2PPP/RN1Q1RK1 w - - 0 11",
+            "2r2rk1/1p2qppp/p1n1pn2/3p4/3P4/2NBPN2/PP2QPPP/2RR2K1 w - - 0 14",
+            "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2PBPN2/PP1N1PPP/R1BQ1RK1 w - - 0 8",
+            "6k1/5ppp/4p3/3pP3/2pP4/2P3P1/5P1P/4R1K1 w - - 0 32",
+            "r1b2rk1/pp1nqppp/2p1p3/3pP3/3P4/2NB1N2/PPP2PPP/R2Q1RK1 w - - 0 11",
+            "3r2k1/pp3ppp/2n1b3/2p1p3/4P3/2P2N2/PP1N1PPP/3R2K1 w - - 0 18",
+        };
+        searcher_.clear_tt();
+        auto t0 = std::chrono::steady_clock::now();
+        uint64_t total_nodes = 0;
+        SearchLimits lim;
+        lim.max_depth = depth;
+        for (const char* fen : BENCH_FENS) {
+            Position bp;
+            bp.set_fen(fen);
+            SearchResult res = searcher_.search(bp, net_, lim, false, nullptr, nullptr);
+            total_nodes += res.nodes;
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        int64_t ms = std::max<int64_t>(
+            1, std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
+        uint64_t nps = (total_nodes * 1000ULL) / static_cast<uint64_t>(ms);
+        std::lock_guard<std::mutex> lock(out_mtx_);
+        out << "bench " << total_nodes << " nodes " << nps << " nps " << ms << " ms\n" << std::flush;
     } else if (cmd == "quit") {
         stop_and_join();
         quit_ = true;

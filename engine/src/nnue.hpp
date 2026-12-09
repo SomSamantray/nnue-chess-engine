@@ -40,11 +40,16 @@ static_assert(sizeof(NNUEHeaderV2) == 44, "NNUEHeaderV2 must be 44 bytes");
 
 constexpr uint32_t NNUE_VERSION = 1;
 constexpr uint32_t NNUE_V2_VERSION = 2;
+constexpr uint32_t NNUE_V3_VERSION = 3;
 constexpr int NNUE_INPUT_SIZE = 768;
 constexpr int NNUE_HIDDEN_SIZE = 512;
 constexpr int NNUE_V2_KING_BUCKETS = 8;
+constexpr int NNUE_V3_KING_BUCKETS = 16;
+constexpr int NNUE_MAX_KING_BUCKETS = 16;
 constexpr int NNUE_V2_HIDDEN_SIZE = 1024;
+constexpr int NNUE_V3_HIDDEN_SIZE = 1024;
 constexpr int NNUE_V2_OUTPUT_BUCKETS = 8;
+constexpr int NNUE_V3_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_MAX_HIDDEN_SIZE = 1024;
 constexpr int NNUE_QA = 255;
 constexpr int NNUE_QB = 64;
@@ -62,6 +67,18 @@ constexpr std::array<int, 64> NNUE_V2_KING_BUCKET_MAP = {
     7, 7, 7, 7, 7, 7, 7, 7,
 };
 
+// 16 horizontal-symmetric king buckets (perspective-oriented: a1=0 .. h8=63).
+constexpr std::array<int, 64> NNUE_V3_KING_BUCKET_MAP = {
+     0,  1,  2,  3,  3,  2,  1,  0,
+     4,  5,  6,  7,  7,  6,  5,  4,
+     8,  9, 10, 11, 11, 10,  9,  8,
+     8,  9, 10, 11, 11, 10,  9,  8,
+    12, 12, 13, 13, 13, 13, 12, 12,
+    12, 12, 13, 13, 13, 13, 12, 12,
+    14, 14, 15, 15, 15, 15, 14, 14,
+    14, 14, 15, 15, 15, 15, 14, 14,
+};
+
 inline int nnue_feature_index(Color perspective, Piece piece, Square sq) {
     Color pc = piece_color(piece);
     int pt = static_cast<int>(piece_type(piece));
@@ -74,6 +91,18 @@ inline int nnue_v2_king_bucket(Color perspective, Square king_sq) {
     int oriented = (perspective == WHITE) ? static_cast<int>(king_sq)
                                           : static_cast<int>(mirror_square(king_sq));
     return NNUE_V2_KING_BUCKET_MAP[static_cast<size_t>(oriented)];
+}
+
+inline int nnue_v3_king_bucket(Color perspective, Square king_sq) {
+    int oriented = (perspective == WHITE) ? static_cast<int>(king_sq)
+                                          : static_cast<int>(mirror_square(king_sq));
+    return NNUE_V3_KING_BUCKET_MAP[static_cast<size_t>(oriented)];
+}
+
+inline int nnue_king_bucket(uint32_t version, Color perspective, Square king_sq) {
+    if (version == NNUE_V3_VERSION) return nnue_v3_king_bucket(perspective, king_sq);
+    if (version == NNUE_V2_VERSION) return nnue_v2_king_bucket(perspective, king_sq);
+    return 0;
 }
 
 inline bool nnue_v2_king_mirror(Square king_sq) {
@@ -107,6 +136,13 @@ struct alignas(64) NNUEAccumulator {
     int piece_count = 32;
 };
 
+struct alignas(64) FinnyEntry {
+    std::array<int16_t, NNUE_MAX_HIDDEN_SIZE> acc{};
+    std::array<Bitboard, 6> by_type{};
+    std::array<Bitboard, 2> by_color{};
+    bool initialized = false;
+};
+
 struct alignas(64) NNUEStackEntry {
     NNUEAccumulator acc{};
     DirtyList dirty{};
@@ -134,6 +170,8 @@ public:
     void refresh_accumulator(const Position& pos, NNUEAccumulator& acc) const;
     void refresh_perspective(const Position& pos, Color perspective, int16_t* acc_out,
                              int king_bucket, bool h_mirror) const;
+    void refresh_perspective_finny(const Position& pos, Color perspective, int16_t* acc_out,
+                                   FinnyEntry& finny, int king_bucket, bool h_mirror) const;
     void apply_dirty_perspective(const int16_t* prev, int16_t* next, Color perspective,
                                  const DirtyList& dirty, int king_bucket, bool h_mirror) const;
     void update_accumulator(const NNUEAccumulator& prev, NNUEAccumulator& next,
@@ -156,7 +194,7 @@ private:
     std::string loaded_path_;
     std::vector<int16_t> ft_weights_;  // [king_buckets * 768 * hidden_size]
     std::array<int16_t, NNUE_MAX_HIDDEN_SIZE> ft_bias_{};
-    std::vector<int16_t> out_weights_;  // [output_buckets * 2 * hidden_size]
+    std::vector<int16_t> out_weights_;  // V1/V2: [output_buckets * 2 * H], V3 pairwise: [output_buckets * H]
     std::vector<int32_t> out_bias_;     // [output_buckets]
 };
 
@@ -172,6 +210,7 @@ public:
 
 private:
     std::vector<NNUEStackEntry> stack_;
+    std::array<std::array<std::array<FinnyEntry, 2>, NNUE_MAX_KING_BUCKETS>, 2> finny_{};
     size_t top_idx_ = 0;
 };
 

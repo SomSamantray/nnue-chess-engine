@@ -101,6 +101,42 @@ std::vector<uint8_t> make_synthetic_nnue_v2_bytes() {
     return out;
 }
 
+std::vector<uint8_t> make_synthetic_nnue_v3_bytes(int max_out_weight = 25) {
+    std::vector<uint8_t> payload;
+    constexpr size_t FT_W = static_cast<size_t>(NNUE_V3_KING_BUCKETS) * NNUE_INPUT_SIZE * NNUE_V3_HIDDEN_SIZE;
+    constexpr size_t OUT_W = static_cast<size_t>(NNUE_V3_OUTPUT_BUCKETS) * NNUE_V3_HIDDEN_SIZE;
+    payload.reserve((FT_W + NNUE_V3_HIDDEN_SIZE + OUT_W) * 2 + NNUE_V3_OUTPUT_BUCKETS * 4);
+
+    uint32_t rng = 0x31415926U;
+    auto next_i16 = [&](int range) -> int16_t {
+        rng = rng * 1664525U + 1013904223U;
+        return static_cast<int16_t>((static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1))) - range);
+    };
+
+    for (size_t i = 0; i < FT_W; ++i) write_i16_le(payload, next_i16(35));
+    for (int i = 0; i < NNUE_V3_HIDDEN_SIZE; ++i) write_i16_le(payload, next_i16(18));
+    for (size_t i = 0; i < OUT_W; ++i) write_i16_le(payload, next_i16(max_out_weight));
+    for (int b = 0; b < NNUE_V3_OUTPUT_BUCKETS; ++b) write_u32_le(payload, static_cast<uint32_t>(60 + b * 20));
+
+    uint32_t crc = compute_crc32(payload.data(), payload.size());
+
+    std::vector<uint8_t> out;
+    out.reserve(sizeof(NNUEHeaderV2) + payload.size());
+    const char magic[8] = {'N', 'N', 'U', 'E', 'V', '3', '\0', '\0'};
+    out.insert(out.end(), magic, magic + 8);
+    write_u32_le(out, NNUE_V3_VERSION);
+    write_u32_le(out, NNUE_INPUT_SIZE);
+    write_u32_le(out, NNUE_V3_KING_BUCKETS);
+    write_u32_le(out, NNUE_V3_HIDDEN_SIZE);
+    write_u32_le(out, NNUE_V3_OUTPUT_BUCKETS);
+    write_u32_le(out, NNUE_QA);
+    write_u32_le(out, NNUE_QB);
+    write_u32_le(out, NNUE_SCALE);
+    write_u32_le(out, crc);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
 }  // namespace
 
 int main() {
@@ -249,6 +285,60 @@ int main() {
         }
         std::cout << "PASS: NNUEV2 format, CRC32, and 300-step king-bucket incremental parity\n";
     }
+
+    // 2c. NNUEV3 (16 King Buckets + Pairwise CReLU + Finny Tables) validation & 500-step parity (both fast_i16 and i32 paths)
+    for (int max_w : {25, 220}) {
+        auto v3_bytes = make_synthetic_nnue_v3_bytes(max_w);
+        NNUENetwork net_v3;
+        if (!net_v3.load_from_bytes(v3_bytes.data(), v3_bytes.size(), &err)) {
+            std::cerr << "FAIL: valid NNUEV3 rejected: " << err << "\n";
+            return 1;
+        }
+        if (net_v3.version() != NNUE_V3_VERSION || net_v3.hidden_size() != NNUE_V3_HIDDEN_SIZE ||
+            net_v3.king_buckets() != NNUE_V3_KING_BUCKETS || net_v3.output_buckets() != NNUE_V3_OUTPUT_BUCKETS) {
+            std::cerr << "FAIL: NNUEV3 metadata mismatch\n";
+            return 1;
+        }
+        {
+            auto bad = v3_bytes;
+            bad.back() ^= 0x40U;
+            if (net_v3.load_from_bytes(bad.data(), bad.size(), &err)) {
+                std::cerr << "FAIL: corrupted NNUEV3 accepted\n";
+                return 1;
+            }
+        }
+        Position pos;
+        pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        NNUEStack stack;
+        stack.reset(net_v3, pos);
+        uint32_t rng = 0xFACEB00CU ^ static_cast<uint32_t>(max_w);
+        DirtyList dirty;
+        for (int step = 0; step < 500; ++step) {
+            int inc_eval = stack.evaluate(net_v3, pos);
+            int ref_eval = net_v3.evaluate_position(pos);
+            if (inc_eval != ref_eval) {
+                std::cerr << "FAIL: NNUEV3 Finny/incremental vs refresh mismatch at step " << step
+                          << " max_w=" << max_w << " inc=" << inc_eval << " ref=" << ref_eval << "\n";
+                return 1;
+            }
+            Move legal[MAX_MOVES];
+            int n = generate_legal(pos, legal, false);
+            if (n == 0 || pos.is_draw(0)) {
+                pos.set_fen("4k3/8/8/8/8/8/4P3/R3K2R w KQ - 0 1");
+                stack.reset(net_v3, pos);
+                continue;
+            }
+            rng = rng * 1664525U + 1013904223U;
+            Move m = legal[rng % static_cast<uint32_t>(n)];
+            pos.make_move(m, &dirty);
+            stack.push_apply(net_v3, pos, dirty);
+            if ((step % 6) == 5) {
+                stack.pop();
+                pos.unmake_move();
+            }
+        }
+    }
+    std::cout << "PASS: NNUEV3 format, CRC32, Pairwise CReLU (i16+i32), and 500-step Finny table parity\n";
 
     // 2c. Static Exchange Evaluation (SEE) unit checks
     {

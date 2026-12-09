@@ -96,10 +96,12 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
 
     static constexpr char MAGIC_V1[8] = {'N', 'N', 'U', 'E', 'V', '1', '\0', '\0'};
     static constexpr char MAGIC_V2[8] = {'N', 'N', 'U', 'E', 'V', '2', '\0', '\0'};
+    static constexpr char MAGIC_V3[8] = {'N', 'N', 'U', 'E', 'V', '3', '\0', '\0'};
 
     bool is_v1 = (std::memcmp(data, MAGIC_V1, 8) == 0);
     bool is_v2 = (std::memcmp(data, MAGIC_V2, 8) == 0);
-    if (!is_v1 && !is_v2) {
+    bool is_v3 = (std::memcmp(data, MAGIC_V3, 8) == 0);
+    if (!is_v1 && !is_v2 && !is_v3) {
         if (error_out) *error_out = "Invalid NNUE magic header";
         return false;
     }
@@ -137,7 +139,7 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
     } else {
         header_bytes = sizeof(NNUEHeaderV2);
         if (size < header_bytes) {
-            if (error_out) *error_out = "NNUEV2 buffer too small for header";
+            if (error_out) *error_out = "NNUE buffer too small for header";
             return false;
         }
         version = read_u32_le(data + 8);
@@ -150,17 +152,32 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
         scale = read_u32_le(data + 36);
         expected_crc = read_u32_le(data + 40);
 
-        if (version != NNUE_V2_VERSION) {
-            if (error_out) *error_out = "Unsupported NNUEV2 format version: " + std::to_string(version);
-            return false;
-        }
-        if (input_size != static_cast<uint32_t>(NNUE_INPUT_SIZE) ||
-            king_buckets != static_cast<uint32_t>(NNUE_V2_KING_BUCKETS) ||
-            output_buckets != static_cast<uint32_t>(NNUE_V2_OUTPUT_BUCKETS) ||
-            hidden_size == 0 || hidden_size > static_cast<uint32_t>(NNUE_MAX_HIDDEN_SIZE) ||
-            (hidden_size % 16) != 0) {
-            if (error_out) *error_out = "Incompatible NNUEV2 architecture dimensions";
-            return false;
+        if (is_v2) {
+            if (version != NNUE_V2_VERSION) {
+                if (error_out) *error_out = "Unsupported NNUEV2 format version: " + std::to_string(version);
+                return false;
+            }
+            if (input_size != static_cast<uint32_t>(NNUE_INPUT_SIZE) ||
+                king_buckets != static_cast<uint32_t>(NNUE_V2_KING_BUCKETS) ||
+                output_buckets != static_cast<uint32_t>(NNUE_V2_OUTPUT_BUCKETS) ||
+                hidden_size == 0 || hidden_size > static_cast<uint32_t>(NNUE_MAX_HIDDEN_SIZE) ||
+                (hidden_size % 16) != 0) {
+                if (error_out) *error_out = "Incompatible NNUEV2 architecture dimensions";
+                return false;
+            }
+        } else {
+            if (version != NNUE_V3_VERSION) {
+                if (error_out) *error_out = "Unsupported NNUEV3 format version: " + std::to_string(version);
+                return false;
+            }
+            if (input_size != static_cast<uint32_t>(NNUE_INPUT_SIZE) ||
+                king_buckets != static_cast<uint32_t>(NNUE_V3_KING_BUCKETS) ||
+                output_buckets != static_cast<uint32_t>(NNUE_V3_OUTPUT_BUCKETS) ||
+                hidden_size == 0 || hidden_size > static_cast<uint32_t>(NNUE_MAX_HIDDEN_SIZE) ||
+                (hidden_size % 32) != 0) {
+                if (error_out) *error_out = "Incompatible NNUEV3 architecture dimensions";
+                return false;
+            }
         }
     }
 
@@ -173,7 +190,9 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
 
     const size_t ft_w_count = static_cast<size_t>(king_buckets) * input_size * hidden_size;
     const size_t ft_b_count = static_cast<size_t>(hidden_size);
-    const size_t out_w_count = static_cast<size_t>(output_buckets) * 2 * hidden_size;
+    const size_t out_w_per_bucket = is_v3 ? static_cast<size_t>(hidden_size)
+                                          : static_cast<size_t>(2) * hidden_size;
+    const size_t out_w_count = static_cast<size_t>(output_buckets) * out_w_per_bucket;
     const size_t out_b_count = static_cast<size_t>(output_buckets);
     const size_t payload_bytes =
         (ft_w_count + ft_b_count + out_w_count) * sizeof(int16_t) +
@@ -336,7 +355,7 @@ void NNUENetwork::refresh_perspective(const Position& pos, Color perspective, in
                                       int king_bucket, bool h_mirror) const {
     std::memcpy(acc_out, ft_bias_.data(), static_cast<size_t>(hidden_size_) * sizeof(int16_t));
     Bitboard occ = pos.pieces();
-    if (version_ == NNUE_V2_VERSION) {
+    if (version_ >= NNUE_V2_VERSION) {
         while (occ) {
             Square sq = pop_lsb(occ);
             Piece p = pos.piece_on(sq);
@@ -351,10 +370,63 @@ void NNUENetwork::refresh_perspective(const Position& pos, Color perspective, in
     }
 }
 
+void NNUENetwork::refresh_perspective_finny(const Position& pos, Color perspective, int16_t* acc_out,
+                                            FinnyEntry& finny, int king_bucket, bool h_mirror) const {
+    if (!finny.initialized) {
+        std::memcpy(finny.acc.data(), ft_bias_.data(), static_cast<size_t>(hidden_size_) * sizeof(int16_t));
+        finny.by_type.fill(0);
+        finny.by_color.fill(0);
+        finny.initialized = true;
+    }
+
+    int removed[32];
+    int added[32];
+    int n_rem = 0;
+    int n_add = 0;
+
+    for (int c = 0; c < 2; ++c) {
+        Color col = static_cast<Color>(c);
+        for (int pt = 0; pt < 6; ++pt) {
+            PieceType ptype = static_cast<PieceType>(pt);
+            Bitboard prev_bb = finny.by_color[c] & finny.by_type[pt];
+            Bitboard curr_bb = pos.pieces(col, ptype);
+            Bitboard rem = prev_bb & ~curr_bb;
+            Bitboard add = curr_bb & ~prev_bb;
+            Piece p = make_piece(col, ptype);
+            while (rem) {
+                Square sq = pop_lsb(rem);
+                removed[n_rem++] = nnue_v2_feature_index(perspective, p, sq, king_bucket, h_mirror);
+            }
+            while (add) {
+                Square sq = pop_lsb(add);
+                added[n_add++] = nnue_v2_feature_index(perspective, p, sq, king_bucket, h_mirror);
+            }
+        }
+    }
+
+    int k = 0;
+    for (; k < n_rem && k < n_add; ++k) {
+        sub_add_feature(finny.acc.data(), finny.acc.data(), removed[k], added[k]);
+    }
+    for (int r = k; r < n_rem; ++r) {
+        sub_feature(finny.acc.data(), removed[r]);
+    }
+    for (int a = k; a < n_add; ++a) {
+        add_feature(finny.acc.data(), added[a]);
+    }
+
+    for (int pt = 0; pt < 6; ++pt) {
+        finny.by_type[pt] = pos.pieces(static_cast<PieceType>(pt));
+    }
+    finny.by_color[0] = pos.pieces(WHITE);
+    finny.by_color[1] = pos.pieces(BLACK);
+    std::memcpy(acc_out, finny.acc.data(), static_cast<size_t>(hidden_size_) * sizeof(int16_t));
+}
+
 void NNUENetwork::apply_dirty_perspective(const int16_t* prev, int16_t* next, Color perspective,
                                           const DirtyList& dirty, int king_bucket, bool h_mirror) const {
     auto feat = [&](Piece p, Square sq) -> int {
-        return (version_ == NNUE_V2_VERSION)
+        return (version_ >= NNUE_V2_VERSION)
                    ? nnue_v2_feature_index(perspective, p, sq, king_bucket, h_mirror)
                    : nnue_feature_index(perspective, p, sq);
     };
@@ -386,11 +458,11 @@ void NNUENetwork::apply_dirty_perspective(const int16_t* prev, int16_t* next, Co
 }
 
 void NNUENetwork::refresh_accumulator(const Position& pos, NNUEAccumulator& acc) const {
-    if (version_ == NNUE_V2_VERSION) {
+    if (version_ >= NNUE_V2_VERSION) {
         Square wk = pos.king_sq(WHITE);
         Square bk = pos.king_sq(BLACK);
-        acc.white_bucket = nnue_v2_king_bucket(WHITE, wk);
-        acc.black_bucket = nnue_v2_king_bucket(BLACK, bk);
+        acc.white_bucket = nnue_king_bucket(version_, WHITE, wk);
+        acc.black_bucket = nnue_king_bucket(version_, BLACK, bk);
         acc.white_mirror = nnue_v2_king_mirror(wk);
         acc.black_mirror = nnue_v2_king_mirror(bk);
     } else {
@@ -407,11 +479,11 @@ void NNUENetwork::refresh_accumulator(const Position& pos, NNUEAccumulator& acc)
 void NNUENetwork::update_accumulator(const NNUEAccumulator& prev, NNUEAccumulator& next,
                                      const Position& pos, const DirtyList& dirty) const {
     next.piece_count = popcount(pos.pieces());
-    if (version_ == NNUE_V2_VERSION) {
+    if (version_ >= NNUE_V2_VERSION) {
         Square wk = pos.king_sq(WHITE);
         Square bk = pos.king_sq(BLACK);
-        int wb = nnue_v2_king_bucket(WHITE, wk);
-        int bb = nnue_v2_king_bucket(BLACK, bk);
+        int wb = nnue_king_bucket(version_, WHITE, wk);
+        int bb = nnue_king_bucket(version_, BLACK, bk);
         bool wm = nnue_v2_king_mirror(wk);
         bool bm = nnue_v2_king_mirror(bk);
         next.white_bucket = wb;
@@ -445,10 +517,113 @@ int NNUENetwork::evaluate_accumulator(const NNUEAccumulator& acc, Color stm) con
     const int bucket = nnue_output_bucket(acc.piece_count, output_buckets_);
     const int16_t* us = (stm == WHITE) ? acc.white.data() : acc.black.data();
     const int16_t* them = (stm == WHITE) ? acc.black.data() : acc.white.data();
-    const int16_t* w_us = out_weights_.data() + static_cast<size_t>(bucket) * 2 * static_cast<size_t>(H);
-    const int16_t* w_th = w_us + H;
 
     int64_t sum = 0;
+
+    if (version_ == NNUE_V3_VERSION) {
+        const int half = H / 2;
+        const int16_t* w_us = out_weights_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(H);
+        const int16_t* w_th = w_us + half;
+        int i = 0;
+#if defined(__AVX2__)
+        if (fast_i16_out_) {
+            const __m256i zero256 = _mm256_setzero_si256();
+            const __m256i qa256 = _mm256_set1_epi16(static_cast<int16_t>(NNUE_QA));
+            __m256i acc32 = _mm256_setzero_si256();
+            auto accum_pw = [&](const int16_t* a_ptr, const int16_t* b_ptr, const int16_t* w_ptr) {
+                __m256i a = _mm256_min_epi16(_mm256_max_epi16(
+                    _mm256_load_si256(reinterpret_cast<const __m256i*>(a_ptr)), zero256), qa256);
+                __m256i b = _mm256_min_epi16(_mm256_max_epi16(
+                    _mm256_load_si256(reinterpret_cast<const __m256i*>(b_ptr)), zero256), qa256);
+                __m256i w = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w_ptr));
+                __m256i aw = _mm256_mullo_epi16(a, w);
+                acc32 = _mm256_add_epi32(acc32, _mm256_madd_epi16(aw, b));
+            };
+            for (; i + 16 <= half; i += 16) {
+                accum_pw(us + i, us + half + i, w_us + i);
+                accum_pw(them + i, them + half + i, w_th + i);
+            }
+            alignas(32) int32_t lanes[8];
+            _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), acc32);
+            for (int k = 0; k < 8; ++k) sum += lanes[k];
+        } else {
+            const __m128i zero128 = _mm_setzero_si128();
+            const __m128i qa128 = _mm_set1_epi16(static_cast<int16_t>(NNUE_QA));
+            __m256i acc64 = _mm256_setzero_si256();
+            auto accum_pw_i32 = [&](const int16_t* a_ptr, const int16_t* b_ptr, const int16_t* w_ptr) {
+                __m128i a16 = _mm_min_epi16(_mm_max_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a_ptr)), zero128), qa128);
+                __m128i b16 = _mm_min_epi16(_mm_max_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(b_ptr)), zero128), qa128);
+                __m128i w16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(w_ptr));
+                __m256i a32 = _mm256_cvtepi16_epi32(a16);
+                __m256i b32 = _mm256_cvtepi16_epi32(b16);
+                __m256i w32 = _mm256_cvtepi16_epi32(w16);
+                __m256i prod = _mm256_mullo_epi32(_mm256_mullo_epi32(a32, b32), w32);
+                __m256i lo64 = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(prod));
+                __m256i hi64 = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(prod, 1));
+                acc64 = _mm256_add_epi64(acc64, _mm256_add_epi64(lo64, hi64));
+            };
+            for (; i + 8 <= half; i += 8) {
+                accum_pw_i32(us + i, us + half + i, w_us + i);
+                accum_pw_i32(them + i, them + half + i, w_th + i);
+            }
+            alignas(32) int64_t lanes[4];
+            _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), acc64);
+            sum += lanes[0] + lanes[1] + lanes[2] + lanes[3];
+        }
+#elif defined(__ARM_NEON)
+        const int16x8_t zero16 = vdupq_n_s16(0);
+        const int16x8_t qa16 = vdupq_n_s16(static_cast<int16_t>(NNUE_QA));
+        if (fast_i16_out_) {
+            int32x4_t acc32_0 = vdupq_n_s32(0);
+            int32x4_t acc32_1 = vdupq_n_s32(0);
+            auto accum_pw = [&](const int16_t* a_ptr, const int16_t* b_ptr, const int16_t* w_ptr) {
+                int16x8_t a = vminq_s16(vmaxq_s16(vld1q_s16(a_ptr), zero16), qa16);
+                int16x8_t b = vminq_s16(vmaxq_s16(vld1q_s16(b_ptr), zero16), qa16);
+                int16x8_t aw = vmulq_s16(a, vld1q_s16(w_ptr));
+                acc32_0 = vmlal_s16(acc32_0, vget_low_s16(aw), vget_low_s16(b));
+                acc32_1 = vmlal_s16(acc32_1, vget_high_s16(aw), vget_high_s16(b));
+            };
+            for (; i + 8 <= half; i += 8) {
+                accum_pw(us + i, us + half + i, w_us + i);
+                accum_pw(them + i, them + half + i, w_th + i);
+            }
+            sum += static_cast<int64_t>(vaddlvq_s32(acc32_0)) + static_cast<int64_t>(vaddlvq_s32(acc32_1));
+        } else {
+            int64x2_t acc64 = vdupq_n_s64(0);
+            auto accum_pw_i32 = [&](const int16_t* a_ptr, const int16_t* b_ptr, const int16_t* w_ptr) {
+                int16x8_t a = vminq_s16(vmaxq_s16(vld1q_s16(a_ptr), zero16), qa16);
+                int16x8_t b = vminq_s16(vmaxq_s16(vld1q_s16(b_ptr), zero16), qa16);
+                int16x8_t w = vld1q_s16(w_ptr);
+                int32x4_t prod_lo = vmulq_s32(vmull_s16(vget_low_s16(a), vget_low_s16(b)), vmovl_s16(vget_low_s16(w)));
+                int32x4_t prod_hi = vmulq_s32(vmull_s16(vget_high_s16(a), vget_high_s16(b)), vmovl_s16(vget_high_s16(w)));
+                acc64 = vpadalq_s32(acc64, prod_lo);
+                acc64 = vpadalq_s32(acc64, prod_hi);
+            };
+            for (; i + 8 <= half; i += 8) {
+                accum_pw_i32(us + i, us + half + i, w_us + i);
+                accum_pw_i32(them + i, them + half + i, w_th + i);
+            }
+            sum += vgetq_lane_s64(acc64, 0) + vgetq_lane_s64(acc64, 1);
+        }
+#endif
+        for (; i < half; ++i) {
+            int32_t a_us = std::clamp<int32_t>(us[i], 0, NNUE_QA);
+            int32_t b_us = std::clamp<int32_t>(us[i + half], 0, NNUE_QA);
+            int32_t a_th = std::clamp<int32_t>(them[i], 0, NNUE_QA);
+            int32_t b_th = std::clamp<int32_t>(them[i + half], 0, NNUE_QA);
+            sum += static_cast<int64_t>(a_us * b_us) * static_cast<int64_t>(w_us[i]);
+            sum += static_cast<int64_t>(a_th * b_th) * static_cast<int64_t>(w_th[i]);
+        }
+
+        int64_t total = sum + static_cast<int64_t>(out_bias_[static_cast<size_t>(bucket)]) *
+                                  static_cast<int64_t>(NNUE_QA);
+        constexpr int64_t DENOM =
+            static_cast<int64_t>(NNUE_QA) * static_cast<int64_t>(NNUE_QA) * static_cast<int64_t>(NNUE_QB);
+        return static_cast<int>((total * static_cast<int64_t>(NNUE_SCALE)) / DENOM);
+    }
+
+    const int16_t* w_us = out_weights_.data() + static_cast<size_t>(bucket) * 2 * static_cast<size_t>(H);
+    const int16_t* w_th = w_us + H;
     int i = 0;
 #if defined(__AVX2__)
     if (fast_i16_out_) {
@@ -554,11 +729,34 @@ NNUEStack::NNUEStack() {
 void NNUEStack::reset(const NNUENetwork& net, const Position& pos) {
     top_idx_ = 0;
     if (stack_.empty()) stack_.resize(MAX_PLY + 8);
+    for (int p = 0; p < 2; ++p) {
+        for (int b = 0; b < NNUE_MAX_KING_BUCKETS; ++b) {
+            finny_[p][b][0].initialized = false;
+            finny_[p][b][1].initialized = false;
+        }
+    }
     net.refresh_accumulator(pos, stack_[0].acc);
     stack_[0].wk = pos.king_sq(WHITE);
     stack_[0].bk = pos.king_sq(BLACK);
     stack_[0].piece_count = popcount(pos.pieces());
     stack_[0].computed = true;
+
+    if (net.version() >= NNUE_V2_VERSION) {
+        const auto& a = stack_[0].acc;
+        auto& fw = finny_[WHITE][a.white_bucket][a.white_mirror ? 1 : 0];
+        std::memcpy(fw.acc.data(), a.white.data(), static_cast<size_t>(net.hidden_size()) * sizeof(int16_t));
+        for (int pt = 0; pt < 6; ++pt) fw.by_type[pt] = pos.pieces(static_cast<PieceType>(pt));
+        fw.by_color[0] = pos.pieces(WHITE);
+        fw.by_color[1] = pos.pieces(BLACK);
+        fw.initialized = true;
+
+        auto& fb = finny_[BLACK][a.black_bucket][a.black_mirror ? 1 : 0];
+        std::memcpy(fb.acc.data(), a.black.data(), static_cast<size_t>(net.hidden_size()) * sizeof(int16_t));
+        for (int pt = 0; pt < 6; ++pt) fb.by_type[pt] = pos.pieces(static_cast<PieceType>(pt));
+        fb.by_color[0] = pos.pieces(WHITE);
+        fb.by_color[1] = pos.pieces(BLACK);
+        fb.initialized = true;
+    }
 }
 
 void NNUEStack::push_apply(const NNUENetwork& net, const Position& pos, const DirtyList& dirty) {
@@ -594,9 +792,10 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
 
     dst.acc.piece_count = dst.piece_count;
 
-    if (net.version() == NNUE_V2_VERSION) {
-        int wb = nnue_v2_king_bucket(WHITE, dst.wk);
-        int bb = nnue_v2_king_bucket(BLACK, dst.bk);
+    if (net.version() >= NNUE_V2_VERSION) {
+        const uint32_t ver = net.version();
+        int wb = nnue_king_bucket(ver, WHITE, dst.wk);
+        int bb = nnue_king_bucket(ver, BLACK, dst.bk);
         bool wm = nnue_v2_king_mirror(dst.wk);
         bool bm = nnue_v2_king_mirror(dst.bk);
         dst.acc.white_bucket = wb;
@@ -609,9 +808,9 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
         bool all_same_bucket = can_inc_w && can_inc_b;
         if (all_same_bucket && steps > 1) {
             for (size_t k = base + 1; k < top_idx_; ++k) {
-                if (nnue_v2_king_bucket(WHITE, stack_[k].wk) != wb ||
+                if (nnue_king_bucket(ver, WHITE, stack_[k].wk) != wb ||
                     nnue_v2_king_mirror(stack_[k].wk) != wm ||
-                    nnue_v2_king_bucket(BLACK, stack_[k].bk) != bb ||
+                    nnue_king_bucket(ver, BLACK, stack_[k].bk) != bb ||
                     nnue_v2_king_mirror(stack_[k].bk) != bm) {
                     all_same_bucket = false;
                     break;
@@ -620,7 +819,6 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
         }
 
         if (all_same_bucket) {
-            // Materialize step-by-step so intermediate ancestors are cached for sibling moves!
             for (size_t k = base + 1; k <= top_idx_; ++k) {
                 auto& cur = stack_[k];
                 const auto& prev = stack_[k - 1];
@@ -643,7 +841,8 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
                 cur_w = dst.acc.white.data();
             }
         } else {
-            net.refresh_perspective(pos, WHITE, dst.acc.white.data(), wb, wm);
+            net.refresh_perspective_finny(pos, WHITE, dst.acc.white.data(),
+                                          finny_[WHITE][wb][wm ? 1 : 0], wb, wm);
         }
 
         if (can_inc_b) {
@@ -653,7 +852,8 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
                 cur_b = dst.acc.black.data();
             }
         } else {
-            net.refresh_perspective(pos, BLACK, dst.acc.black.data(), bb, bm);
+            net.refresh_perspective_finny(pos, BLACK, dst.acc.black.data(),
+                                          finny_[BLACK][bb][bm ? 1 : 0], bb, bm);
         }
         dst.computed = true;
         return;
