@@ -10,7 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <functional>
+#include <memory>
 #include <mutex>
 #include <ostream>
 #include <vector>
@@ -57,14 +57,44 @@ struct SearchStackEntry {
     Move excluded_move = MOVE_NONE;
 };
 
-class Searcher {
-public:
+struct SearchWorker {
     static constexpr size_t CORRHIST_SIZE = 16384;
     static constexpr size_t CORRHIST_MASK = CORRHIST_SIZE - 1;
+
+    explicit SearchWorker(int tid = 0);
+    void clear_heuristics();
+    void prepare_for_search();
+
+    int thread_id = 0;
+    NNUEStack nnue_stack;
+    std::array<SearchStackEntry, MAX_PLY + 4> ss{};
+    std::array<std::array<Move, 2>, MAX_PLY> killers{};
+    std::array<std::array<Move, 64>, 12> countermove{};
+    std::array<std::array<std::array<int16_t, 64>, 64>, 2> history{};
+    std::array<std::array<std::array<int16_t, 6>, 64>, 12> cap_history{};
+    std::vector<int16_t> cont_history;       // [12 * 64 * 12 * 64]
+    std::vector<int16_t> corrhist;           // [2 * CORRHIST_SIZE] (pawn)
+    std::vector<int16_t> non_pawn_corrhist;  // [2 * 2 * CORRHIST_SIZE] (stm x piece_color)
+    std::vector<int16_t> minor_corrhist;     // [2 * CORRHIST_SIZE] (knight/bishop/king)
+    std::array<std::array<std::array<int16_t, 64>, 12>, 2> cont_corrhist{};
+    std::array<std::array<uint64_t, 64>, 64> root_nodes{};
+
+    uint64_t local_nodes = 0;
+    std::atomic<uint64_t> nodes{0};
+    bool time_up = false;
+};
+
+class Searcher {
+public:
+    static constexpr size_t CORRHIST_SIZE = SearchWorker::CORRHIST_SIZE;
+    static constexpr size_t CORRHIST_MASK = SearchWorker::CORRHIST_MASK;
+    static constexpr int MAX_THREADS = 64;
 
     Searcher();
 
     void set_hash_mb(size_t mb) { tt_.resize_mb(mb); }
+    void set_threads(int n);
+    int threads() const { return num_threads_; }
     void clear_tt();
     void request_stop() { stop_flag_.store(true, std::memory_order_relaxed); }
 
@@ -78,38 +108,27 @@ public:
                         std::mutex* out_mtx = nullptr);
 
 private:
-    int alphabeta(Position& pos, const NNUENetwork& net, int depth, int ply,
+    int alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, int depth, int ply,
                   int alpha, int beta, bool allow_null);
-    int qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha, int beta);
-    int score_capture(const Position& pos, Move m) const;
-    int quiet_history_score(Color us, Piece moved_piece, Move m, int ply) const;
-    void update_quiet_histories(Color us, Piece moved_piece, Move m, int ply, int bonus);
-    void update_capture_history(Piece moved_piece, Square to, PieceType captured_pt, int bonus);
-    int apply_corrhist(const Position& pos, int raw_eval, int ply) const;
-    void update_corrhist(const Position& pos, int diff, int depth, int ply);
-    void check_limits();
+    int qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, int ply, int alpha, int beta);
+    int score_capture(const SearchWorker& w, const Position& pos, Move m) const;
+    int quiet_history_score(const SearchWorker& w, Color us, Piece moved_piece, Move m, int ply) const;
+    void update_quiet_histories(SearchWorker& w, Color us, Piece moved_piece, Move m, int ply, int bonus);
+    void update_capture_history(SearchWorker& w, Piece moved_piece, Square to, PieceType captured_pt, int bonus);
+    int apply_corrhist(const SearchWorker& w, const Position& pos, int raw_eval, int ply) const;
+    void update_corrhist(SearchWorker& w, const Position& pos, int diff, int depth, int ply);
+    void check_limits(SearchWorker& w);
+    uint64_t total_nodes() const;
+    void helper_loop(SearchWorker& w, Position pos, const NNUENetwork& net, int max_d);
     void init_lmr_table();
 
     TranspositionTable tt_;
-    NNUEStack nnue_stack_;
+    std::vector<std::unique_ptr<SearchWorker>> workers_;
+    int num_threads_ = 1;
     SearchParams params_{};
-
-    std::array<SearchStackEntry, MAX_PLY + 4> ss_{};
-    std::array<std::array<Move, 2>, MAX_PLY> killers_{};
-    std::array<std::array<Move, 64>, 12> countermove_{};
-    std::array<std::array<std::array<int16_t, 64>, 64>, 2> history_{};
-    std::array<std::array<std::array<int16_t, 6>, 64>, 12> cap_history_{};
-    std::vector<int16_t> cont_history_;       // [12 * 64 * 12 * 64]
-    std::vector<int16_t> corrhist_;           // [2 * CORRHIST_SIZE] (pawn)
-    std::vector<int16_t> non_pawn_corrhist_;  // [2 * 2 * CORRHIST_SIZE] (stm x piece_color)
-    std::vector<int16_t> minor_corrhist_;     // [2 * CORRHIST_SIZE] (knight/bishop/king)
-    std::array<std::array<std::array<int16_t, 64>, 12>, 2> cont_corrhist_{};
-    std::array<std::array<uint64_t, 64>, 64> root_nodes_{};
     std::array<std::array<int, MAX_MOVES>, MAX_PLY> lmr_table_{};
 
     std::atomic<bool> stop_flag_{false};
-    bool time_up_ = false;
-    uint64_t nodes_ = 0;
     uint64_t max_nodes_ = 0;
     std::chrono::steady_clock::time_point start_time_{};
     int64_t soft_limit_ms_ = 0;

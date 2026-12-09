@@ -121,6 +121,11 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
             int64_t clamped = std::clamp<int64_t>(ival, 1, 1024);
             searcher_.set_hash_mb(static_cast<size_t>(clamped));
         }
+    } else if (name == "Threads") {
+        if (parse_i64(value, ival)) {
+            int clamped = static_cast<int>(std::clamp<int64_t>(ival, 1, Searcher::MAX_THREADS));
+            searcher_.set_threads(clamped);
+        }
     } else if (name == "EvalFile") {
         if (value.empty() || value == "<empty>") {
             net_.unload();
@@ -226,8 +231,9 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
         out << "id name NNUE-Chess 1.0\n"
             << "id author SomSamantray\n"
             << "option name Hash type spin default 64 min 1 max 1024\n"
+            << "option name Threads type spin default 1 min 1 max 64\n"
             << "option name EvalFile type string default <empty>\n"
-            << "option name RFPMargin type spin default 90 min 30 max 250\n"
+            << "option name RFPMargin type spin default 85 min 30 max 250\n"
             << "option name NMPBaseRed type spin default 3 min 1 max 5\n"
             << "option name LMRBase type spin default 75 min 0 max 200\n"
             << "option name LMRDiv type spin default 225 min 100 max 400\n"

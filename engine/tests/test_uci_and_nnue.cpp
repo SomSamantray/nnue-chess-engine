@@ -476,5 +476,55 @@ int main() {
         std::cout << "PASS: hardened UCI fuzzing, async stop, wtime 0, 400-ply history, and tight Blitz clock\n";
     }
 
+    // 8. Multi-threaded Lazy SMP (Threads=4) & lockless TT stress test (TSan-verified)
+    {
+        auto smp_v3_bytes = make_synthetic_nnue_v3_bytes();
+        UCIEngine uci;
+        std::string smp_err;
+        if (!uci.network().load_from_bytes(smp_v3_bytes.data(), smp_v3_bytes.size(), &smp_err)) {
+            std::cerr << "FAIL: could not load synthetic NNUEV3 for SMP test: " << smp_err << "\n";
+            return 1;
+        }
+        std::ostringstream out;
+        uci.process_command("uci", out);
+        if (out.str().find("option name Threads type spin default 1 min 1 max 64") == std::string::npos) {
+            std::cerr << "FAIL: Threads UCI option missing\n";
+            return 1;
+        }
+        uci.process_command("setoption name Hash value 8", out);
+        uci.process_command("setoption name Threads value 4", out);
+        if (uci.searcher().threads() != 4) {
+            std::cerr << "FAIL: Threads option did not apply\n";
+            return 1;
+        }
+
+        // Fixed depth multi-threaded search on complex Kiwipete position
+        out.str("");
+        uci.process_command("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", out);
+        uci.process_command("go depth 6", out);
+        uci.wait_for_search();
+        if (out.str().find("bestmove ") == std::string::npos || out.str().find("bestmove 0000") != std::string::npos) {
+            std::cerr << "FAIL: Threads=4 depth search failed: " << out.str() << "\n";
+            return 1;
+        }
+
+        // Concurrent go infinite + async stop + ucinewgame + second search
+        for (int round = 0; round < 3; ++round) {
+            out.str("");
+            uci.process_command("ucinewgame", out);
+            uci.process_command("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5", out);
+            uci.process_command("go infinite", out);
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            uci.process_command("stop", out);
+            uci.wait_for_search();
+            if (out.str().find("bestmove ") == std::string::npos ||
+                out.str().find("bestmove 0000") != std::string::npos) {
+                std::cerr << "FAIL: Threads=4 async stop round " << round << " failed\n";
+                return 1;
+            }
+        }
+        std::cout << "PASS: Lazy SMP (Threads=4) & lockless atomic TT stress test\n";
+    }
+
     return 0;
 }

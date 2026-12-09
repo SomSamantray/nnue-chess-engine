@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <thread>
 
 namespace nnue_chess {
 
@@ -43,31 +44,65 @@ inline size_t cont_hist_idx(Piece prev_piece, Square prev_to, Piece cur_piece, S
 
 }  // namespace
 
-Searcher::Searcher()
-    : tt_(64),
-      cont_history_(12ULL * 64ULL * 12ULL * 64ULL, 0),
-      corrhist_(2ULL * CORRHIST_SIZE, 0),
-      non_pawn_corrhist_(4ULL * CORRHIST_SIZE, 0),
-      minor_corrhist_(2ULL * CORRHIST_SIZE, 0) {
+SearchWorker::SearchWorker(int tid)
+    : thread_id(tid),
+      cont_history(12ULL * 64ULL * 12ULL * 64ULL, 0),
+      corrhist(2ULL * CORRHIST_SIZE, 0),
+      non_pawn_corrhist(4ULL * CORRHIST_SIZE, 0),
+      minor_corrhist(2ULL * CORRHIST_SIZE, 0) {}
+
+void SearchWorker::clear_heuristics() {
+    for (auto& k : killers) k = {MOVE_NONE, MOVE_NONE};
+    for (auto& row : countermove) row.fill(MOVE_NONE);
+    for (auto& side : history) {
+        for (auto& row : side) row.fill(0);
+    }
+    for (auto& p : cap_history) {
+        for (auto& sq : p) sq.fill(0);
+    }
+    std::fill(cont_history.begin(), cont_history.end(), 0);
+    std::fill(corrhist.begin(), corrhist.end(), 0);
+    std::fill(non_pawn_corrhist.begin(), non_pawn_corrhist.end(), 0);
+    std::fill(minor_corrhist.begin(), minor_corrhist.end(), 0);
+    for (auto& s : cont_corrhist) {
+        for (auto& p : s) p.fill(0);
+    }
+    for (auto& row : root_nodes) row.fill(0);
+}
+
+void SearchWorker::prepare_for_search() {
+    local_nodes = 0;
+    nodes.store(0, std::memory_order_relaxed);
+    time_up = false;
+    for (auto& e : ss) e = SearchStackEntry{};
+    for (auto& k : killers) k = {MOVE_NONE, MOVE_NONE};
+    for (auto& side : history) {
+        for (auto& row : side) {
+            for (int16_t& v : row) v = static_cast<int16_t>(v / 2);
+        }
+    }
+}
+
+Searcher::Searcher() : tt_(64) {
+    workers_.push_back(std::make_unique<SearchWorker>(0));
     init_lmr_table();
+}
+
+void Searcher::set_threads(int n) {
+    num_threads_ = std::clamp(n, 1, MAX_THREADS);
+    while (static_cast<int>(workers_.size()) < num_threads_) {
+        int tid = static_cast<int>(workers_.size());
+        workers_.push_back(std::make_unique<SearchWorker>(tid));
+    }
+    if (static_cast<int>(workers_.size()) > num_threads_) {
+        workers_.resize(static_cast<size_t>(num_threads_));
+    }
 }
 
 void Searcher::clear_tt() {
     tt_.clear();
-    for (auto& k : killers_) k = {MOVE_NONE, MOVE_NONE};
-    for (auto& row : countermove_) row.fill(MOVE_NONE);
-    for (auto& side : history_) {
-        for (auto& row : side) row.fill(0);
-    }
-    for (auto& p : cap_history_) {
-        for (auto& sq : p) sq.fill(0);
-    }
-    std::fill(cont_history_.begin(), cont_history_.end(), 0);
-    std::fill(corrhist_.begin(), corrhist_.end(), 0);
-    std::fill(non_pawn_corrhist_.begin(), non_pawn_corrhist_.end(), 0);
-    std::fill(minor_corrhist_.begin(), minor_corrhist_.end(), 0);
-    for (auto& s : cont_corrhist_) {
-        for (auto& p : s) p.fill(0);
+    for (auto& w : workers_) {
+        w->clear_heuristics();
     }
 }
 
@@ -167,67 +202,85 @@ bool Searcher::see_ge(const Position& pos, Move m, int threshold) {
     return res != 0;
 }
 
-void Searcher::check_limits() {
+uint64_t Searcher::total_nodes() const {
+    uint64_t sum = 0;
+    for (const auto& w : workers_) {
+        sum += w->nodes.load(std::memory_order_relaxed);
+    }
+    return sum;
+}
+
+void Searcher::check_limits(SearchWorker& w) {
+    w.nodes.store(w.local_nodes, std::memory_order_relaxed);
     if (stop_flag_.load(std::memory_order_relaxed)) {
-        time_up_ = true;
+        w.time_up = true;
         return;
     }
-    if (max_nodes_ > 0 && nodes_ >= max_nodes_) {
-        time_up_ = true;
-        return;
-    }
-    if (hard_limit_ms_ > 0) {
-        auto now = std::chrono::steady_clock::now();
-        int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time_).count();
-        if (elapsed >= hard_limit_ms_) {
-            time_up_ = true;
+    if (w.thread_id == 0) {
+        if (max_nodes_ > 0) {
+            uint64_t cur = (num_threads_ == 1) ? w.local_nodes : total_nodes();
+            if (cur >= max_nodes_) {
+                w.time_up = true;
+                stop_flag_.store(true, std::memory_order_relaxed);
+                return;
+            }
+        }
+        if (hard_limit_ms_ > 0) {
+            auto now = std::chrono::steady_clock::now();
+            int64_t elapsed =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time_).count();
+            if (elapsed >= hard_limit_ms_) {
+                w.time_up = true;
+                stop_flag_.store(true, std::memory_order_relaxed);
+            }
         }
     }
 }
 
-int Searcher::quiet_history_score(Color us, Piece moved_piece, Move m, int ply) const {
-    int h = history_[static_cast<uint8_t>(us)][move_from(m)][move_to(m)];
+int Searcher::quiet_history_score(const SearchWorker& w, Color us, Piece moved_piece, Move m, int ply) const {
+    int h = w.history[static_cast<uint8_t>(us)][move_from(m)][move_to(m)];
     if (moved_piece < NO_PIECE) {
         Square to = move_to(m);
-        if (ply >= 1 && ss_[ply - 1].moved_piece < NO_PIECE && ss_[ply - 1].move != MOVE_NONE) {
-            h += cont_history_[cont_hist_idx(ss_[ply - 1].moved_piece, move_to(ss_[ply - 1].move),
-                                             moved_piece, to)];
+        if (ply >= 1 && w.ss[ply - 1].moved_piece < NO_PIECE && w.ss[ply - 1].move != MOVE_NONE) {
+            h += w.cont_history[cont_hist_idx(w.ss[ply - 1].moved_piece, move_to(w.ss[ply - 1].move),
+                                              moved_piece, to)];
         }
-        if (ply >= 2 && ss_[ply - 2].moved_piece < NO_PIECE && ss_[ply - 2].move != MOVE_NONE) {
-            h += cont_history_[cont_hist_idx(ss_[ply - 2].moved_piece, move_to(ss_[ply - 2].move),
-                                             moved_piece, to)];
+        if (ply >= 2 && w.ss[ply - 2].moved_piece < NO_PIECE && w.ss[ply - 2].move != MOVE_NONE) {
+            h += w.cont_history[cont_hist_idx(w.ss[ply - 2].moved_piece, move_to(w.ss[ply - 2].move),
+                                              moved_piece, to)];
         }
     }
     return h;
 }
 
-void Searcher::update_quiet_histories(Color us, Piece moved_piece, Move m, int ply, int bonus) {
-    update_gravity(history_[static_cast<uint8_t>(us)][move_from(m)][move_to(m)], bonus);
+void Searcher::update_quiet_histories(SearchWorker& w, Color us, Piece moved_piece, Move m, int ply, int bonus) {
+    update_gravity(w.history[static_cast<uint8_t>(us)][move_from(m)][move_to(m)], bonus);
     if (moved_piece < NO_PIECE) {
         Square to = move_to(m);
-        if (ply >= 1 && ss_[ply - 1].moved_piece < NO_PIECE && ss_[ply - 1].move != MOVE_NONE) {
-            update_gravity(cont_history_[cont_hist_idx(ss_[ply - 1].moved_piece,
-                                                       move_to(ss_[ply - 1].move),
-                                                       moved_piece, to)],
+        if (ply >= 1 && w.ss[ply - 1].moved_piece < NO_PIECE && w.ss[ply - 1].move != MOVE_NONE) {
+            update_gravity(w.cont_history[cont_hist_idx(w.ss[ply - 1].moved_piece,
+                                                        move_to(w.ss[ply - 1].move),
+                                                        moved_piece, to)],
                            bonus);
         }
-        if (ply >= 2 && ss_[ply - 2].moved_piece < NO_PIECE && ss_[ply - 2].move != MOVE_NONE) {
-            update_gravity(cont_history_[cont_hist_idx(ss_[ply - 2].moved_piece,
-                                                       move_to(ss_[ply - 2].move),
-                                                       moved_piece, to)],
+        if (ply >= 2 && w.ss[ply - 2].moved_piece < NO_PIECE && w.ss[ply - 2].move != MOVE_NONE) {
+            update_gravity(w.cont_history[cont_hist_idx(w.ss[ply - 2].moved_piece,
+                                                        move_to(w.ss[ply - 2].move),
+                                                        moved_piece, to)],
                            bonus);
         }
     }
 }
 
-void Searcher::update_capture_history(Piece moved_piece, Square to, PieceType captured_pt, int bonus) {
+void Searcher::update_capture_history(SearchWorker& w, Piece moved_piece, Square to,
+                                      PieceType captured_pt, int bonus) {
     if (moved_piece < NO_PIECE && static_cast<int>(captured_pt) < 6) {
-        update_gravity(cap_history_[static_cast<uint8_t>(moved_piece)][to][static_cast<uint8_t>(captured_pt)],
+        update_gravity(w.cap_history[static_cast<uint8_t>(moved_piece)][to][static_cast<uint8_t>(captured_pt)],
                        bonus);
     }
 }
 
-int Searcher::apply_corrhist(const Position& pos, int raw_eval, int ply) const {
+int Searcher::apply_corrhist(const SearchWorker& w, const Position& pos, int raw_eval, int ply) const {
     if (std::abs(raw_eval) >= MATE_IN_MAX_PLY) return raw_eval;
     size_t stm = static_cast<size_t>(pos.side_to_move());
     size_t p_idx = stm * CORRHIST_SIZE + (pos.pawn_hash() & CORRHIST_MASK);
@@ -235,20 +288,20 @@ int Searcher::apply_corrhist(const Position& pos, int raw_eval, int ply) const {
     size_t npb_idx = (stm * 2ULL + 1ULL) * CORRHIST_SIZE + (pos.non_pawn_hash(BLACK) & CORRHIST_MASK);
     size_t min_idx = stm * CORRHIST_SIZE + (pos.minor_hash() & CORRHIST_MASK);
 
-    int total = 35 * static_cast<int>(corrhist_[p_idx]) +
-                20 * static_cast<int>(non_pawn_corrhist_[npw_idx]) +
-                20 * static_cast<int>(non_pawn_corrhist_[npb_idx]) +
-                15 * static_cast<int>(minor_corrhist_[min_idx]);
-    if (ply >= 1 && ss_[ply - 1].moved_piece < NO_PIECE && ss_[ply - 1].move != MOVE_NONE) {
+    int total = 35 * static_cast<int>(w.corrhist[p_idx]) +
+                20 * static_cast<int>(w.non_pawn_corrhist[npw_idx]) +
+                20 * static_cast<int>(w.non_pawn_corrhist[npb_idx]) +
+                15 * static_cast<int>(w.minor_corrhist[min_idx]);
+    if (ply >= 1 && w.ss[ply - 1].moved_piece < NO_PIECE && w.ss[ply - 1].move != MOVE_NONE) {
         total += 10 * static_cast<int>(
-                          cont_corrhist_[stm][static_cast<uint8_t>(ss_[ply - 1].moved_piece)]
-                                        [move_to(ss_[ply - 1].move)]);
+                          w.cont_corrhist[stm][static_cast<uint8_t>(w.ss[ply - 1].moved_piece)]
+                                         [move_to(w.ss[ply - 1].move)]);
     }
     int corr = (total * params_.corrhist_weight) / (CORR_SCALE * 100 * 128);
     return std::clamp(raw_eval + corr, -MATE_IN_MAX_PLY + 1, MATE_IN_MAX_PLY - 1);
 }
 
-void Searcher::update_corrhist(const Position& pos, int diff, int depth, int ply) {
+void Searcher::update_corrhist(SearchWorker& w, const Position& pos, int diff, int depth, int ply) {
     int weight = std::min(depth * depth + 2 * depth + 1, 128);
     int scaled_diff = std::clamp(diff * CORR_SCALE, -CORR_MAX, CORR_MAX);
     auto update_entry = [&](int16_t& entry) {
@@ -258,19 +311,19 @@ void Searcher::update_corrhist(const Position& pos, int diff, int depth, int ply
     };
 
     size_t stm = static_cast<size_t>(pos.side_to_move());
-    update_entry(corrhist_[stm * CORRHIST_SIZE + (pos.pawn_hash() & CORRHIST_MASK)]);
-    update_entry(non_pawn_corrhist_[(stm * 2ULL + 0ULL) * CORRHIST_SIZE +
-                                    (pos.non_pawn_hash(WHITE) & CORRHIST_MASK)]);
-    update_entry(non_pawn_corrhist_[(stm * 2ULL + 1ULL) * CORRHIST_SIZE +
-                                    (pos.non_pawn_hash(BLACK) & CORRHIST_MASK)]);
-    update_entry(minor_corrhist_[stm * CORRHIST_SIZE + (pos.minor_hash() & CORRHIST_MASK)]);
-    if (ply >= 1 && ss_[ply - 1].moved_piece < NO_PIECE && ss_[ply - 1].move != MOVE_NONE) {
-        update_entry(cont_corrhist_[stm][static_cast<uint8_t>(ss_[ply - 1].moved_piece)]
-                                   [move_to(ss_[ply - 1].move)]);
+    update_entry(w.corrhist[stm * CORRHIST_SIZE + (pos.pawn_hash() & CORRHIST_MASK)]);
+    update_entry(w.non_pawn_corrhist[(stm * 2ULL + 0ULL) * CORRHIST_SIZE +
+                                     (pos.non_pawn_hash(WHITE) & CORRHIST_MASK)]);
+    update_entry(w.non_pawn_corrhist[(stm * 2ULL + 1ULL) * CORRHIST_SIZE +
+                                     (pos.non_pawn_hash(BLACK) & CORRHIST_MASK)]);
+    update_entry(w.minor_corrhist[stm * CORRHIST_SIZE + (pos.minor_hash() & CORRHIST_MASK)]);
+    if (ply >= 1 && w.ss[ply - 1].moved_piece < NO_PIECE && w.ss[ply - 1].move != MOVE_NONE) {
+        update_entry(w.cont_corrhist[stm][static_cast<uint8_t>(w.ss[ply - 1].moved_piece)]
+                                    [move_to(w.ss[ply - 1].move)]);
     }
 }
 
-int Searcher::score_capture(const Position& pos, Move m) const {
+int Searcher::score_capture(const SearchWorker& w, const Position& pos, Move m) const {
     Piece moved = pos.piece_on(move_from(m));
     int score = 0;
     if (is_capture(m)) {
@@ -278,8 +331,8 @@ int Searcher::score_capture(const Position& pos, Move m) const {
         PieceType victim = is_ep(m) ? PAWN : piece_type(pos.piece_on(move_to(m)));
         int mvv = PIECE_ORDER_VAL[victim] * 10 - PIECE_ORDER_VAL[attacker];
         int ch = (moved < NO_PIECE && static_cast<int>(victim) < 6)
-                     ? static_cast<int>(cap_history_[static_cast<uint8_t>(moved)][move_to(m)]
-                                                    [static_cast<uint8_t>(victim)])
+                     ? static_cast<int>(w.cap_history[static_cast<uint8_t>(moved)][move_to(m)]
+                                                     [static_cast<uint8_t>(victim)])
                      : 0;
         score += mvv + ch / 8;
     }
@@ -289,11 +342,11 @@ int Searcher::score_capture(const Position& pos, Move m) const {
     return score;
 }
 
-int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha, int beta) {
-    if ((nodes_ & 1023ULL) == 0) check_limits();
-    if (time_up_) return 0;
+int Searcher::qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, int ply, int alpha, int beta) {
+    if ((w.local_nodes & 1023ULL) == 0) check_limits(w);
+    if (w.time_up) return 0;
 
-    ++nodes_;
+    ++w.local_nodes;
 
     if (pos.is_repetition(ply) || pos.is_insufficient_material()) {
         return 0;
@@ -302,7 +355,7 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
     bool is_pv = (beta - alpha) > 1;
     bool in_chk = pos.in_check();
     if (ply >= MAX_PLY - 1) {
-        return apply_corrhist(pos, evaluate(pos, net, nnue_stack_), ply);
+        return apply_corrhist(w, pos, evaluate(pos, net, w.nnue_stack), ply);
     }
 
     int orig_alpha = alpha;
@@ -321,7 +374,7 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
     int stand_pat = -INF_SCORE;
     if (!in_chk) {
         if (pos.is_fifty_move_draw()) return 0;
-        stand_pat = apply_corrhist(pos, evaluate(pos, net, nnue_stack_), ply);
+        stand_pat = apply_corrhist(w, pos, evaluate(pos, net, w.nnue_stack), ply);
         if (stand_pat >= beta) return stand_pat;
         if (stand_pat > alpha) alpha = stand_pat;
     }
@@ -330,17 +383,17 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
     Move best_move = MOVE_NONE;
 
     Color us = pos.side_to_move();
-    Move k1 = (ply < MAX_PLY) ? killers_[ply][0] : MOVE_NONE;
-    Move k2 = (ply < MAX_PLY) ? killers_[ply][1] : MOVE_NONE;
+    Move k1 = (ply < MAX_PLY) ? w.killers[ply][0] : MOVE_NONE;
+    Move k2 = (ply < MAX_PLY) ? w.killers[ply][1] : MOVE_NONE;
     Move cm = MOVE_NONE;
-    if (ply >= 1 && ss_[ply - 1].moved_piece < NO_PIECE && ss_[ply - 1].move != MOVE_NONE) {
-        cm = countermove_[static_cast<uint8_t>(ss_[ply - 1].moved_piece)][move_to(ss_[ply - 1].move)];
+    if (ply >= 1 && w.ss[ply - 1].moved_piece < NO_PIECE && w.ss[ply - 1].move != MOVE_NONE) {
+        cm = w.countermove[static_cast<uint8_t>(w.ss[ply - 1].moved_piece)][move_to(w.ss[ply - 1].move)];
     }
 
     MovePicker picker(
         pos, tt_move, k1, k2, cm,
-        [&](Move m) { return score_capture(pos, m); },
-        [&](Move m) { return quiet_history_score(us, pos.piece_on(move_from(m)), m, ply); },
+        [&](Move m) { return score_capture(w, pos, m); },
+        [&](Move m) { return quiet_history_score(w, us, pos.piece_on(move_from(m)), m, ply); },
         [&](Move m) {
             Piece moved = pos.piece_on(move_from(m));
             PieceType attacker = (moved < NO_PIECE) ? piece_type(moved) : PAWN;
@@ -379,17 +432,17 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
             pos.unmake_move();
             continue;
         }
-        if (net.is_loaded()) nnue_stack_.push_apply(net, pos, dirty);
+        if (net.is_loaded()) w.nnue_stack.push_apply(net, pos, dirty);
 
-        ss_[ply].move = m;
-        ss_[ply].moved_piece = moved_piece;
+        w.ss[ply].move = m;
+        w.ss[ply].moved_piece = moved_piece;
 
-        int score = -qsearch(pos, net, ply + 1, -beta, -alpha);
+        int score = -qsearch(w, pos, net, ply + 1, -beta, -alpha);
 
-        if (net.is_loaded()) nnue_stack_.pop();
+        if (net.is_loaded()) w.nnue_stack.pop();
         pos.unmake_move();
 
-        if (time_up_) return 0;
+        if (w.time_up) return 0;
         if (score > best_score) {
             best_score = score;
             best_move = m;
@@ -404,7 +457,7 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
         return -MATE_SCORE + ply;
     }
 
-    if (!time_up_) {
+    if (!w.time_up) {
         TTBound bound = BOUND_UPPER;
         if (best_score >= beta) bound = BOUND_LOWER;
         else if (best_score > orig_alpha) bound = BOUND_EXACT;
@@ -414,21 +467,21 @@ int Searcher::qsearch(Position& pos, const NNUENetwork& net, int ply, int alpha,
     return best_score;
 }
 
-int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int ply,
+int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, int depth, int ply,
                         int alpha, int beta, bool allow_null) {
-    if ((nodes_ & 1023ULL) == 0) check_limits();
-    if (time_up_) return 0;
+    if ((w.local_nodes & 1023ULL) == 0) check_limits(w);
+    if (w.time_up) return 0;
 
     bool is_root = (ply == 0);
     bool is_pv = (beta - alpha) > 1;
     bool in_chk = pos.in_check();
-    Move excluded = ss_[ply].excluded_move;
+    Move excluded = w.ss[ply].excluded_move;
 
     if (!is_root) {
         if (pos.is_repetition(ply) || pos.is_insufficient_material()) return 0;
         // Under FIDE rules, checkmate on halfmove_clock == 100 overrides the 50-move draw.
         if (pos.is_fifty_move_draw() && !in_chk) return 0;
-        if (ply >= MAX_PLY - 1) return apply_corrhist(pos, evaluate(pos, net, nnue_stack_), ply);
+        if (ply >= MAX_PLY - 1) return apply_corrhist(w, pos, evaluate(pos, net, w.nnue_stack), ply);
         // Mate distance pruning
         alpha = std::max(alpha, -MATE_SCORE + ply);
         beta = std::min(beta, MATE_SCORE - ply - 1);
@@ -440,10 +493,10 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
     }
 
     if (depth <= 0) {
-        return qsearch(pos, net, ply, alpha, beta);
+        return qsearch(w, pos, net, ply, alpha, beta);
     }
 
-    ++nodes_;
+    ++w.local_nodes;
 
     int orig_alpha = alpha;
     Move tt_move = MOVE_NONE;
@@ -474,12 +527,12 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
     bool improving = false;
 
     if (!in_chk) {
-        raw_eval = evaluate(pos, net, nnue_stack_);
-        static_eval = apply_corrhist(pos, raw_eval, ply);
-        ss_[ply].static_eval = static_eval;
-        improving = (ply >= 2 && static_eval > ss_[ply - 2].static_eval);
+        raw_eval = evaluate(pos, net, w.nnue_stack);
+        static_eval = apply_corrhist(w, pos, raw_eval, ply);
+        w.ss[ply].static_eval = static_eval;
+        improving = (ply >= 2 && static_eval > w.ss[ply - 2].static_eval);
 
-        // Refine eval using TT bound when available (without mutating ss_[ply].static_eval)
+        // Refine eval using TT bound when available (without mutating w.ss[ply].static_eval)
         int eval = static_eval;
         if (tt_hit && std::abs(tt_score) < MATE_IN_MAX_PLY) {
             if ((tte.bound == BOUND_LOWER && tt_score > eval) ||
@@ -500,8 +553,8 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
             // Razoring at shallow depth
             if (depth <= 2 && eval + params_.razoring_margin * depth <= alpha &&
                 std::abs(alpha) < MATE_IN_MAX_PLY) {
-                int qscore = qsearch(pos, net, ply, alpha, beta);
-                if (time_up_) return 0;
+                int qscore = qsearch(w, pos, net, ply, alpha, beta);
+                if (w.time_up) return 0;
                 if (qscore <= alpha) return qscore;
             }
 
@@ -509,12 +562,12 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
             if (allow_null && depth >= 3 && eval >= beta &&
                 pos.has_non_pawn_material(pos.side_to_move())) {
                 int R = params_.nmp_base_red + depth / 4 + std::clamp((eval - beta) / 200, 0, 3);
-                ss_[ply].move = MOVE_NONE;
-                ss_[ply].moved_piece = NO_PIECE;
+                w.ss[ply].move = MOVE_NONE;
+                w.ss[ply].moved_piece = NO_PIECE;
                 pos.make_null_move();
-                int score = -alphabeta(pos, net, depth - 1 - R, ply + 1, -beta, -beta + 1, false);
+                int score = -alphabeta(w, pos, net, depth - 1 - R, ply + 1, -beta, -beta + 1, false);
                 pos.unmake_null_move();
-                if (time_up_) return 0;
+                if (w.time_up) return 0;
                 if (score >= beta) {
                     return (score >= MATE_IN_MAX_PLY) ? beta : score;
                 }
@@ -527,7 +580,7 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
                 if (!tt_hit || tte.depth < pc_depth || tt_score >= pc_beta) {
                     MovePicker pc_picker(
                         pos, tt_move, MOVE_NONE, MOVE_NONE, MOVE_NONE,
-                        [&](Move m) { return score_capture(pos, m); },
+                        [&](Move m) { return score_capture(w, pos, m); },
                         [&](Move) { return 0; },
                         [&](Move m) { return see_ge(pos, m, pc_beta - static_eval); },
                         true);
@@ -543,18 +596,18 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
                             pos.unmake_move();
                             continue;
                         }
-                        if (net.is_loaded()) nnue_stack_.push_apply(net, pos, pc_dirty);
-                        ss_[ply].move = m;
-                        ss_[ply].moved_piece = mp;
+                        if (net.is_loaded()) w.nnue_stack.push_apply(net, pos, pc_dirty);
+                        w.ss[ply].move = m;
+                        w.ss[ply].moved_piece = mp;
 
-                        int pc_score = -qsearch(pos, net, ply + 1, -pc_beta, -pc_beta + 1);
-                        if (!time_up_ && pc_score >= pc_beta) {
-                            pc_score = -alphabeta(pos, net, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, true);
+                        int pc_score = -qsearch(w, pos, net, ply + 1, -pc_beta, -pc_beta + 1);
+                        if (!w.time_up && pc_score >= pc_beta) {
+                            pc_score = -alphabeta(w, pos, net, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, true);
                         }
 
-                        if (net.is_loaded()) nnue_stack_.pop();
+                        if (net.is_loaded()) w.nnue_stack.pop();
                         pos.unmake_move();
-                        if (time_up_) return 0;
+                        if (w.time_up) return 0;
                         if (pc_score >= pc_beta) {
                             tt_.store(pos.hash(), m, score_to_tt(pc_score, ply), pc_depth + 1, BOUND_LOWER);
                             return pc_score;
@@ -564,21 +617,21 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
             }
         }
     } else {
-        ss_[ply].static_eval = (ply >= 2) ? ss_[ply - 2].static_eval : 0;
+        w.ss[ply].static_eval = (ply >= 2) ? w.ss[ply - 2].static_eval : 0;
     }
 
     Color us = pos.side_to_move();
-    Move k1 = (ply < MAX_PLY) ? killers_[ply][0] : MOVE_NONE;
-    Move k2 = (ply < MAX_PLY) ? killers_[ply][1] : MOVE_NONE;
+    Move k1 = (ply < MAX_PLY) ? w.killers[ply][0] : MOVE_NONE;
+    Move k2 = (ply < MAX_PLY) ? w.killers[ply][1] : MOVE_NONE;
     Move cm = MOVE_NONE;
-    if (ply >= 1 && ss_[ply - 1].moved_piece < NO_PIECE && ss_[ply - 1].move != MOVE_NONE) {
-        cm = countermove_[static_cast<uint8_t>(ss_[ply - 1].moved_piece)][move_to(ss_[ply - 1].move)];
+    if (ply >= 1 && w.ss[ply - 1].moved_piece < NO_PIECE && w.ss[ply - 1].move != MOVE_NONE) {
+        cm = w.countermove[static_cast<uint8_t>(w.ss[ply - 1].moved_piece)][move_to(w.ss[ply - 1].move)];
     }
 
     MovePicker picker(
         pos, (excluded == MOVE_NONE) ? tt_move : MOVE_NONE, k1, k2, cm,
-        [&](Move m) { return score_capture(pos, m); },
-        [&](Move m) { return quiet_history_score(us, pos.piece_on(move_from(m)), m, ply); },
+        [&](Move m) { return score_capture(w, pos, m); },
+        [&](Move m) { return quiet_history_score(w, us, pos.piece_on(move_from(m)), m, ply); },
         [&](Move m) {
             Piece moved = pos.piece_on(move_from(m));
             PieceType attacker = (moved < NO_PIECE) ? piece_type(moved) : PAWN;
@@ -617,7 +670,7 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
         // Pre-move pruning (LMP & SEE) on non-root nodes after at least one legal move
         if (!is_root && legal_moves > 0 && best_score > -MATE_IN_MAX_PLY && !in_chk && m != tt_move) {
             if (quiet) {
-                // Late Move Pruning (LMP) — also tells MovePicker to skip remaining quiets!
+                // Late Move Pruning (LMP) — also tells MovePicker to skip remaining quiets
                 if (!is_pv && depth <= 4) {
                     int lmp_limit = (params_.lmp_base + depth * depth) / (improving ? 1 : 2);
                     if (quiet_count >= lmp_limit) {
@@ -642,10 +695,10 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
             int s_beta = std::max(-MATE_IN_MAX_PLY + 1, tt_score - 2 * depth);
             int s_depth = (depth - 1) / 2;
 
-            ss_[ply].excluded_move = tt_move;
-            int s_score = alphabeta(pos, net, s_depth, ply, s_beta - 1, s_beta, true);
-            ss_[ply].excluded_move = MOVE_NONE;
-            if (time_up_) return 0;
+            w.ss[ply].excluded_move = tt_move;
+            int s_score = alphabeta(w, pos, net, s_depth, ply, s_beta - 1, s_beta, true);
+            w.ss[ply].excluded_move = MOVE_NONE;
+            if (w.time_up) return 0;
 
             if (s_score < s_beta) {
                 extension = 1;
@@ -675,18 +728,18 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
             continue;
         }
 
-        if (net.is_loaded()) nnue_stack_.push_apply(net, pos, dirty);
+        if (net.is_loaded()) w.nnue_stack.push_apply(net, pos, dirty);
 
-        ss_[ply].move = m;
-        ss_[ply].moved_piece = moved_piece;
+        w.ss[ply].move = m;
+        w.ss[ply].moved_piece = moved_piece;
 
         ++legal_moves;
         int new_depth = depth - 1 + extension;
-        uint64_t nodes_before_move = nodes_;
+        uint64_t nodes_before_move = w.local_nodes;
 
         int score = 0;
         if (legal_moves == 1) {
-            score = -alphabeta(pos, net, new_depth, ply + 1, -beta, -alpha, true);
+            score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true);
         } else {
             int reduction = 0;
             if (depth >= 3 && legal_moves >= 3 && quiet && !in_chk && !gives_check) {
@@ -695,32 +748,32 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
                 reduction = lmr_table_[d_idx][m_idx];
                 if (is_pv) reduction -= 1;
                 if (!improving) reduction += 1;
-                int qh = quiet_history_score(us, moved_piece, m, ply);
+                int qh = quiet_history_score(w, us, moved_piece, m, ply);
                 reduction -= std::clamp(qh / 4096, -2, 2);
                 reduction = std::clamp(reduction, 0, std::max(0, new_depth - 1));
             }
 
             // Reduced zero-window search
-            score = -alphabeta(pos, net, new_depth - reduction, ply + 1, -alpha - 1, -alpha, true);
+            score = -alphabeta(w, pos, net, new_depth - reduction, ply + 1, -alpha - 1, -alpha, true);
 
             // Re-search at full depth if reduced search beat alpha
             if (score > alpha && reduction > 0) {
-                score = -alphabeta(pos, net, new_depth, ply + 1, -alpha - 1, -alpha, true);
+                score = -alphabeta(w, pos, net, new_depth, ply + 1, -alpha - 1, -alpha, true);
             }
             // Full PV re-search if zero-window beat alpha inside PV node
             if (score > alpha && score < beta) {
-                score = -alphabeta(pos, net, new_depth, ply + 1, -beta, -alpha, true);
+                score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true);
             }
         }
 
-        if (net.is_loaded()) nnue_stack_.pop();
+        if (net.is_loaded()) w.nnue_stack.pop();
         pos.unmake_move();
 
-        if (is_root) {
-            root_nodes_[move_from(m)][move_to(m)] += (nodes_ - nodes_before_move);
+        if (is_root && w.thread_id == 0) {
+            w.root_nodes[move_from(m)][move_to(m)] += (w.local_nodes - nodes_before_move);
         }
 
-        if (time_up_) return 0;
+        if (w.time_up) return 0;
 
         if (score > best_score) {
             best_score = score;
@@ -731,27 +784,27 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
                     int bonus = std::min(depth * depth * 16 + depth * 32, 2000);
                     if (quiet) {
                         if (ply < MAX_PLY) {
-                            if (killers_[ply][0] != m) {
-                                killers_[ply][1] = killers_[ply][0];
-                                killers_[ply][0] = m;
+                            if (w.killers[ply][0] != m) {
+                                w.killers[ply][1] = w.killers[ply][0];
+                                w.killers[ply][0] = m;
                             }
-                            if (ply >= 1 && ss_[ply - 1].moved_piece < NO_PIECE &&
-                                ss_[ply - 1].move != MOVE_NONE) {
-                                countermove_[static_cast<uint8_t>(ss_[ply - 1].moved_piece)]
-                                            [move_to(ss_[ply - 1].move)] = m;
+                            if (ply >= 1 && w.ss[ply - 1].moved_piece < NO_PIECE &&
+                                w.ss[ply - 1].move != MOVE_NONE) {
+                                w.countermove[static_cast<uint8_t>(w.ss[ply - 1].moved_piece)]
+                                             [move_to(w.ss[ply - 1].move)] = m;
                             }
                         }
-                        update_quiet_histories(us, moved_piece, m, ply, bonus);
+                        update_quiet_histories(w, us, moved_piece, m, ply, bonus);
                         // History malus for previously tried quiet moves that failed to cut off
                         for (int q = 0; q < quiet_count; ++q) {
-                            update_quiet_histories(us, quiet_pieces[q], quiet_tried[q], ply, -bonus);
+                            update_quiet_histories(w, us, quiet_pieces[q], quiet_tried[q], ply, -bonus);
                         }
                     } else if (capture) {
-                        update_capture_history(moved_piece, move_to(m), captured_pt, bonus);
+                        update_capture_history(w, moved_piece, move_to(m), captured_pt, bonus);
                     }
                     // Capture history malus for previously tried captures
                     for (int c = 0; c < cap_count; ++c) {
-                        update_capture_history(cap_pieces[c], move_to(cap_tried[c]), cap_victims[c], -bonus);
+                        update_capture_history(w, cap_pieces[c], move_to(cap_tried[c]), cap_victims[c], -bonus);
                     }
                     break;
                 }
@@ -775,13 +828,13 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
         return in_chk ? (-MATE_SCORE + ply) : 0;
     }
 
-    if (excluded == MOVE_NONE && !time_up_) {
+    if (excluded == MOVE_NONE && !w.time_up) {
         TTBound bound = BOUND_EXACT;
         if (best_score <= orig_alpha) bound = BOUND_UPPER;
         else if (best_score >= beta) bound = BOUND_LOWER;
         tt_.store(pos.hash(), best_move, score_to_tt(best_score, ply), depth, bound);
 
-        // Update Pawn Correction History on quiet/non-tactical outcomes
+        // Update Correction History on quiet/non-tactical outcomes
         bool best_is_quiet = (best_move == MOVE_NONE) || (!is_capture(best_move) && !is_promotion(best_move));
         if (!in_chk && best_is_quiet && std::abs(best_score) < MATE_IN_MAX_PLY) {
             bool should_update =
@@ -789,7 +842,7 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
                 (bound == BOUND_LOWER && best_score > static_eval) ||
                 (bound == BOUND_UPPER && best_score < static_eval);
             if (should_update) {
-                update_corrhist(pos, best_score - raw_eval, depth, ply);
+                update_corrhist(w, pos, best_score - raw_eval, depth, ply);
             }
         }
     }
@@ -797,12 +850,62 @@ int Searcher::alphabeta(Position& pos, const NNUENetwork& net, int depth, int pl
     return best_score;
 }
 
+void Searcher::helper_loop(SearchWorker& w, Position pos, const NNUENetwork& net, int max_d) {
+    if (net.is_loaded()) {
+        w.nnue_stack.reset(net, pos);
+    }
+
+    int prev_score = 0;
+    int start_d = std::min(max_d, 1 + (w.thread_id & 1));
+    int asp_base = params_.asp_window + (w.thread_id % 4) * 8;
+
+    for (int d = start_d; d <= max_d; ++d) {
+        if (w.time_up || stop_flag_.load(std::memory_order_relaxed)) break;
+        // Stagger depths across Lazy SMP helpers to diversify tree exploration.
+        if (d >= 4 && d + 1 <= max_d && ((d + w.thread_id) % 3 == 0)) {
+            ++d;
+        }
+
+        int alpha = -INF_SCORE;
+        int beta = INF_SCORE;
+        int delta = asp_base;
+
+        if (d >= 4 && std::abs(prev_score) < MATE_IN_MAX_PLY) {
+            alpha = std::max(-INF_SCORE, prev_score - delta);
+            beta = std::min(INF_SCORE, prev_score + delta);
+        }
+
+        int score = 0;
+        while (true) {
+            score = alphabeta(w, pos, net, d, 0, alpha, beta, true);
+            if (w.time_up || stop_flag_.load(std::memory_order_relaxed)) break;
+
+            if (score <= alpha) {
+                beta = (alpha + beta) / 2;
+                alpha = std::max(-INF_SCORE, alpha - delta);
+                delta = std::min(delta * 2, INF_SCORE);
+            } else if (score >= beta) {
+                beta = std::min(INF_SCORE, beta + delta);
+                delta = std::min(delta * 2, INF_SCORE);
+            } else {
+                break;
+            }
+            if (delta >= 2000) {
+                alpha = -INF_SCORE;
+                beta = INF_SCORE;
+            }
+        }
+        w.nodes.store(w.local_nodes, std::memory_order_relaxed);
+        if (w.time_up || stop_flag_.load(std::memory_order_relaxed)) break;
+        prev_score = score;
+    }
+    w.nodes.store(w.local_nodes, std::memory_order_relaxed);
+}
+
 SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const SearchLimits& limits,
                               bool print_uci_info, std::ostream* out_stream, std::mutex* out_mtx) {
     init_lmr_table();
     stop_flag_.store(false, std::memory_order_relaxed);
-    time_up_ = false;
-    nodes_ = 0;
     max_nodes_ = limits.max_nodes;
     start_time_ = std::chrono::steady_clock::now();
     std::ostream& uci_out = out_stream ? *out_stream : std::cout;
@@ -847,16 +950,13 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
     }
 
     tt_.new_search();
-    for (auto& e : ss_) e = SearchStackEntry{};
-    for (auto& k : killers_) k = {MOVE_NONE, MOVE_NONE};
-    for (auto& side : history_) {
-        for (auto& row : side) {
-            for (int16_t& v : row) v = static_cast<int16_t>(v / 2);
-        }
+    for (auto& w : workers_) {
+        w->prepare_for_search();
     }
 
+    SearchWorker& main_w = *workers_[0];
     if (net.is_loaded()) {
-        nnue_stack_.reset(net, pos);
+        main_w.nnue_stack.reset(net, pos);
     }
 
     // Always pre-populate a legal fallback move in case time expires immediately.
@@ -876,13 +976,27 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
     res.best_move = legal[0];
 
     int max_d = std::clamp(limits.max_depth, 1, MAX_PLY - 1);
+
+    // Spawn Lazy SMP helper workers when Threads > 1.
+    std::vector<std::thread> helper_threads;
+    if (num_threads_ > 1) {
+        helper_threads.reserve(static_cast<size_t>(num_threads_ - 1));
+        for (int tid = 1; tid < num_threads_; ++tid) {
+            SearchWorker* hw = workers_[static_cast<size_t>(tid)].get();
+            Position hpos = pos;
+            helper_threads.emplace_back([this, hw, hpos = std::move(hpos), &net, max_d]() mutable {
+                helper_loop(*hw, std::move(hpos), net, max_d);
+            });
+        }
+    }
+
     int prev_score = 0;
     Move prev_best_move = MOVE_NONE;
     int best_move_stability = 0;
 
     for (int d = 1; d <= max_d; ++d) {
-        for (auto& row : root_nodes_) row.fill(0);
-        uint64_t iter_start_nodes = nodes_;
+        for (auto& row : main_w.root_nodes) row.fill(0);
+        uint64_t iter_start_nodes = main_w.local_nodes;
 
         int alpha = -INF_SCORE;
         int beta = INF_SCORE;
@@ -895,8 +1009,8 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
 
         int score = 0;
         while (true) {
-            score = alphabeta(pos, net, d, 0, alpha, beta, true);
-            if (time_up_) break;
+            score = alphabeta(main_w, pos, net, d, 0, alpha, beta, true);
+            if (main_w.time_up) break;
 
             if (score <= alpha) {
                 beta = (alpha + beta) / 2;
@@ -914,7 +1028,8 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
             }
         }
 
-        if (time_up_) break;
+        main_w.nodes.store(main_w.local_nodes, std::memory_order_relaxed);
+        if (main_w.time_up) break;
 
         int prev_iter_score = prev_score;
         prev_score = score;
@@ -940,7 +1055,8 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         auto now = std::chrono::steady_clock::now();
         int64_t elapsed = std::max<int64_t>(
             1, std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time_).count());
-        uint64_t nps = (nodes_ * 1000ULL) / static_cast<uint64_t>(elapsed);
+        uint64_t cur_nodes = (num_threads_ == 1) ? main_w.local_nodes : total_nodes();
+        uint64_t nps = (cur_nodes * 1000ULL) / static_cast<uint64_t>(elapsed);
 
         if (print_uci_info) {
             std::string line = "info depth " + std::to_string(d);
@@ -951,7 +1067,7 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
             } else {
                 line += " score cp " + std::to_string(score);
             }
-            line += " nodes " + std::to_string(nodes_) +
+            line += " nodes " + std::to_string(cur_nodes) +
                     " nps " + std::to_string(nps) +
                     " time " + std::to_string(elapsed) +
                     " pv " + move_to_uci(res.best_move);
@@ -961,8 +1077,8 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         if (soft_limit_ms_ > 0) {
             int64_t dynamic_soft = soft_limit_ms_;
             if (limits.has_clock && limits.move_time_ms == 0 && limits.time_ms >= 1000 && d >= 5) {
-                uint64_t iter_nodes = std::max<uint64_t>(1, nodes_ - iter_start_nodes);
-                uint64_t bm_nodes = root_nodes_[move_from(res.best_move)][move_to(res.best_move)];
+                uint64_t iter_nodes = std::max<uint64_t>(1, main_w.local_nodes - iter_start_nodes);
+                uint64_t bm_nodes = main_w.root_nodes[move_from(res.best_move)][move_to(res.best_move)];
                 double bm_frac = std::clamp(
                     static_cast<double>(bm_nodes) / static_cast<double>(iter_nodes), 0.0, 1.0);
                 double scale = 1.45 - 0.90 * bm_frac;
@@ -980,8 +1096,18 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         }
     }
 
+    // Signal and cleanly join all Lazy SMP helper threads before returning bestmove.
+    stop_flag_.store(true, std::memory_order_relaxed);
+    for (auto& t : helper_threads) {
+        if (t.joinable()) t.join();
+    }
+
     auto end = std::chrono::steady_clock::now();
-    res.nodes = nodes_;
+    uint64_t final_nodes = 0;
+    for (const auto& w : workers_) {
+        final_nodes += w->local_nodes;
+    }
+    res.nodes = final_nodes;
     res.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start_time_).count();
     return res;
 }
