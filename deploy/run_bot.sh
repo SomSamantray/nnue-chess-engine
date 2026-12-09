@@ -12,6 +12,9 @@ ENGINE_DIR="${ENGINE_DIR:-$REPO_ROOT/engine/build}"
 ENGINE_BIN="$ENGINE_DIR/nnue-chess"
 EVAL_FILE="${EVAL_FILE:-<empty>}"
 POLYGLOT_BOOK="${POLYGLOT_BOOK:-}"
+SYZYGY_PATH="${SYZYGY_PATH:-}"
+ONLINE_EGTB_ENABLED="${ONLINE_EGTB_ENABLED:-false}"
+ENGINE_THREADS="${ENGINE_THREADS:-1}"
 LICHESS_BOT_DIR="${LICHESS_BOT_DIR:-$REPO_ROOT/../lichess-bot}"
 
 CHECK_ONLY=false
@@ -49,15 +52,40 @@ if [ -n "$POLYGLOT_BOOK" ]; then
   POLYGLOT_ENABLED="true"
 fi
 
+SYZYGY_ENABLED="false"
+if [ -n "$SYZYGY_PATH" ]; then
+  if [ ! -d "$SYZYGY_PATH" ]; then
+    echo "ERROR: Configured SYZYGY_PATH directory does not exist: $SYZYGY_PATH" >&2
+    exit 1
+  fi
+  SYZYGY_ENABLED="true"
+fi
+
+if [ "$ONLINE_EGTB_ENABLED" != "true" ] && [ "$ONLINE_EGTB_ENABLED" != "false" ]; then
+  echo "ERROR: ONLINE_EGTB_ENABLED must be 'true' or 'false' (got '$ONLINE_EGTB_ENABLED')" >&2
+  exit 1
+fi
+
 RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nnue-lichess-XXXXXX")"
 chmod 700 "$RUNTIME_DIR"
 cleanup() { rm -rf "$RUNTIME_DIR"; }
 trap cleanup EXIT
 
 RUNTIME_CFG="$RUNTIME_DIR/config.yml"
-python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" <<'PY'
+python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" "$SYZYGY_PATH" "$SYZYGY_ENABLED" "$ONLINE_EGTB_ENABLED" "$ENGINE_THREADS" <<'PY'
 import os, sys
-template_path, out_path, engine_dir, eval_file, book, poly_enabled = sys.argv[1:7]
+(
+    template_path,
+    out_path,
+    engine_dir,
+    eval_file,
+    book,
+    poly_enabled,
+    syzygy_path,
+    syzygy_enabled,
+    online_egtb_enabled,
+    engine_threads,
+) = sys.argv[1:11]
 token = os.environ["LICHESS_BOT_TOKEN"]
 text = open(template_path, "r", encoding="utf-8").read()
 text = (
@@ -66,6 +94,10 @@ text = (
         .replace("__EVAL_FILE__", eval_file)
         .replace("__POLYGLOT_BOOK__", book)
         .replace("__POLYGLOT_ENABLED__", poly_enabled)
+        .replace("__SYZYGY_PATH__", syzygy_path)
+        .replace("__SYZYGY_ENABLED__", syzygy_enabled)
+        .replace("__ONLINE_EGTB_ENABLED__", online_egtb_enabled)
+        .replace("__ENGINE_THREADS__", engine_threads)
 )
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -77,8 +109,14 @@ if [ "$CHECK_ONLY" = true ]; then
   python3 - "$RUNTIME_CFG" <<'PY'
 import sys
 cfg = open(sys.argv[1], "r", encoding="utf-8").read()
-assert "__LICHESS_BOT_TOKEN__" not in cfg, "Token placeholder was not substituted"
-assert "__POLYGLOT_ENABLED__" not in cfg, "Polyglot toggle was not substituted"
+for placeholder in (
+    "__LICHESS_BOT_TOKEN__",
+    "__POLYGLOT_ENABLED__",
+    "__SYZYGY_ENABLED__",
+    "__ONLINE_EGTB_ENABLED__",
+    "__ENGINE_THREADS__",
+):
+    assert placeholder not in cfg, f"Placeholder {placeholder} was not substituted"
 assert "concurrency: 1" in cfg, "concurrency cap missing"
 assert "from_position: false" in cfg, "from_position guard missing"
 assert "- standard" in cfg, "standard variant restriction missing"

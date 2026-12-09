@@ -17,9 +17,27 @@ engine:
         - "__POLYGLOT_BOOK__"
     min_weight: 1
     selection: "weighted_random"
-    max_depth: 12
+    max_depth: 16
+  online_moves:
+    max_out_of_book_moves: 10
+    max_retries: 2
+    online_egtb:
+      enabled: __ONLINE_EGTB_ENABLED__
+      min_time: 10
+      max_time: 10800
+      max_pieces: 7
+      source: "lichess"
+      move_quality: "best"
+  lichess_bot_tbs:
+    syzygy:
+      enabled: __SYZYGY_ENABLED__
+      paths:
+        - "__SYZYGY_PATH__"
+      max_pieces: 5
+      move_quality: "best"
   uci_options:
-    Hash: 128               # Bounded to fit lightweight VPS RAM safely
+    Hash: 256               # Bounded to fit lightweight VPS RAM safely
+    Threads: __ENGINE_THREADS__
     EvalFile: "__EVAL_FILE__"
   silence_stderr: false
 
