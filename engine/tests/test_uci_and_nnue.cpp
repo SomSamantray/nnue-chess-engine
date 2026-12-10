@@ -101,6 +101,42 @@ std::vector<uint8_t> make_synthetic_nnue_v2_bytes() {
     return out;
 }
 
+std::vector<uint8_t> make_synthetic_nnue_v3_bytes(int max_out_weight = 25) {
+    std::vector<uint8_t> payload;
+    constexpr size_t FT_W = static_cast<size_t>(NNUE_V3_KING_BUCKETS) * NNUE_INPUT_SIZE * NNUE_V3_HIDDEN_SIZE;
+    constexpr size_t OUT_W = static_cast<size_t>(NNUE_V3_OUTPUT_BUCKETS) * NNUE_V3_HIDDEN_SIZE;
+    payload.reserve((FT_W + NNUE_V3_HIDDEN_SIZE + OUT_W) * 2 + NNUE_V3_OUTPUT_BUCKETS * 4);
+
+    uint32_t rng = 0x31415926U;
+    auto next_i16 = [&](int range) -> int16_t {
+        rng = rng * 1664525U + 1013904223U;
+        return static_cast<int16_t>((static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1))) - range);
+    };
+
+    for (size_t i = 0; i < FT_W; ++i) write_i16_le(payload, next_i16(35));
+    for (int i = 0; i < NNUE_V3_HIDDEN_SIZE; ++i) write_i16_le(payload, next_i16(18));
+    for (size_t i = 0; i < OUT_W; ++i) write_i16_le(payload, next_i16(max_out_weight));
+    for (int b = 0; b < NNUE_V3_OUTPUT_BUCKETS; ++b) write_u32_le(payload, static_cast<uint32_t>(60 + b * 20));
+
+    uint32_t crc = compute_crc32(payload.data(), payload.size());
+
+    std::vector<uint8_t> out;
+    out.reserve(sizeof(NNUEHeaderV2) + payload.size());
+    const char magic[8] = {'N', 'N', 'U', 'E', 'V', '3', '\0', '\0'};
+    out.insert(out.end(), magic, magic + 8);
+    write_u32_le(out, NNUE_V3_VERSION);
+    write_u32_le(out, NNUE_INPUT_SIZE);
+    write_u32_le(out, NNUE_V3_KING_BUCKETS);
+    write_u32_le(out, NNUE_V3_HIDDEN_SIZE);
+    write_u32_le(out, NNUE_V3_OUTPUT_BUCKETS);
+    write_u32_le(out, NNUE_QA);
+    write_u32_le(out, NNUE_QB);
+    write_u32_le(out, NNUE_SCALE);
+    write_u32_le(out, crc);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
 }  // namespace
 
 int main() {
@@ -183,8 +219,11 @@ int main() {
             Move m = legal[rng % static_cast<uint32_t>(n)];
             pos.make_move(m, &dirty);
             stack.push_apply(net, pos, dirty);
-            if (pos.pawn_hash() != pos.compute_pawn_hash_from_scratch()) {
-                std::cerr << "FAIL: incremental pawn_hash mismatch at step " << step << "\n";
+            if (pos.pawn_hash() != pos.compute_pawn_hash_from_scratch() ||
+                pos.non_pawn_hash(WHITE) != pos.compute_non_pawn_hash_from_scratch(WHITE) ||
+                pos.non_pawn_hash(BLACK) != pos.compute_non_pawn_hash_from_scratch(BLACK) ||
+                pos.minor_hash() != pos.compute_minor_hash_from_scratch()) {
+                std::cerr << "FAIL: incremental hash (pawn/non_pawn/minor) mismatch at step " << step << "\n";
                 return 1;
             }
             if ((step % 5) == 4) {
@@ -249,6 +288,60 @@ int main() {
         }
         std::cout << "PASS: NNUEV2 format, CRC32, and 300-step king-bucket incremental parity\n";
     }
+
+    // 2c. NNUEV3 (16 King Buckets + Pairwise CReLU + Finny Tables) validation & 500-step parity (both fast_i16 and i32 paths)
+    for (int max_w : {25, 220}) {
+        auto v3_bytes = make_synthetic_nnue_v3_bytes(max_w);
+        NNUENetwork net_v3;
+        if (!net_v3.load_from_bytes(v3_bytes.data(), v3_bytes.size(), &err)) {
+            std::cerr << "FAIL: valid NNUEV3 rejected: " << err << "\n";
+            return 1;
+        }
+        if (net_v3.version() != NNUE_V3_VERSION || net_v3.hidden_size() != NNUE_V3_HIDDEN_SIZE ||
+            net_v3.king_buckets() != NNUE_V3_KING_BUCKETS || net_v3.output_buckets() != NNUE_V3_OUTPUT_BUCKETS) {
+            std::cerr << "FAIL: NNUEV3 metadata mismatch\n";
+            return 1;
+        }
+        {
+            auto bad = v3_bytes;
+            bad.back() ^= 0x40U;
+            if (net_v3.load_from_bytes(bad.data(), bad.size(), &err)) {
+                std::cerr << "FAIL: corrupted NNUEV3 accepted\n";
+                return 1;
+            }
+        }
+        Position pos;
+        pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        NNUEStack stack;
+        stack.reset(net_v3, pos);
+        uint32_t rng = 0xFACEB00CU ^ static_cast<uint32_t>(max_w);
+        DirtyList dirty;
+        for (int step = 0; step < 500; ++step) {
+            int inc_eval = stack.evaluate(net_v3, pos);
+            int ref_eval = net_v3.evaluate_position(pos);
+            if (inc_eval != ref_eval) {
+                std::cerr << "FAIL: NNUEV3 Finny/incremental vs refresh mismatch at step " << step
+                          << " max_w=" << max_w << " inc=" << inc_eval << " ref=" << ref_eval << "\n";
+                return 1;
+            }
+            Move legal[MAX_MOVES];
+            int n = generate_legal(pos, legal, false);
+            if (n == 0 || pos.is_draw(0)) {
+                pos.set_fen("4k3/8/8/8/8/8/4P3/R3K2R w KQ - 0 1");
+                stack.reset(net_v3, pos);
+                continue;
+            }
+            rng = rng * 1664525U + 1013904223U;
+            Move m = legal[rng % static_cast<uint32_t>(n)];
+            pos.make_move(m, &dirty);
+            stack.push_apply(net_v3, pos, dirty);
+            if ((step % 6) == 5) {
+                stack.pop();
+                pos.unmake_move();
+            }
+        }
+    }
+    std::cout << "PASS: NNUEV3 format, CRC32, Pairwise CReLU (i16+i32), and 500-step Finny table parity\n";
 
     // 2c. Static Exchange Evaluation (SEE) unit checks
     {
@@ -381,6 +474,73 @@ int main() {
             return 1;
         }
         std::cout << "PASS: hardened UCI fuzzing, async stop, wtime 0, 400-ply history, and tight Blitz clock\n";
+    }
+
+    // 8. Multi-threaded Lazy SMP (Threads=4) & lockless TT stress test (TSan-verified)
+    {
+        auto smp_v3_bytes = make_synthetic_nnue_v3_bytes();
+        UCIEngine uci;
+        std::string smp_err;
+        if (!uci.network().load_from_bytes(smp_v3_bytes.data(), smp_v3_bytes.size(), &smp_err)) {
+            std::cerr << "FAIL: could not load synthetic NNUEV3 for SMP test: " << smp_err << "\n";
+            return 1;
+        }
+        std::ostringstream out;
+        uci.process_command("uci", out);
+        if (out.str().find("option name Threads type spin default 1 min 1 max 64") == std::string::npos) {
+            std::cerr << "FAIL: Threads UCI option missing\n";
+            return 1;
+        }
+        uci.process_command("setoption name Hash value 8", out);
+        uci.process_command("setoption name Threads value 4", out);
+        if (uci.searcher().threads() != 4) {
+            std::cerr << "FAIL: Threads option did not apply\n";
+            return 1;
+        }
+
+        // Fixed depth multi-threaded search on complex Kiwipete position
+        out.str("");
+        uci.process_command("position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", out);
+        uci.process_command("go depth 6", out);
+        uci.wait_for_search();
+        if (out.str().find("bestmove ") == std::string::npos || out.str().find("bestmove 0000") != std::string::npos) {
+            std::cerr << "FAIL: Threads=4 depth search failed: " << out.str() << "\n";
+            return 1;
+        }
+
+        // Concurrent go infinite + async stop + ucinewgame + second search
+        for (int round = 0; round < 3; ++round) {
+            out.str("");
+            uci.process_command("ucinewgame", out);
+            uci.process_command("position startpos moves e2e4 e7e5 g1f3 b8c6 f1b5", out);
+            uci.process_command("go infinite", out);
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            uci.process_command("stop", out);
+            uci.wait_for_search();
+            if (out.str().find("bestmove ") == std::string::npos ||
+                out.str().find("bestmove 0000") != std::string::npos) {
+                std::cerr << "FAIL: Threads=4 async stop round " << round << " failed\n";
+                return 1;
+            }
+        }
+        std::cout << "PASS: Lazy SMP (Threads=4) & lockless atomic TT stress test\n";
+    }
+
+    // 9. Deep-ply secondary-thread stack safety (512 KB macOS std::thread stack regression test)
+    {
+        UCIEngine uci;
+        std::ostringstream out;
+        uci.process_command("setoption name Hash value 8", out);
+        // Locked endgame position that rapidly reaches ply >= 100 on std::thread
+        uci.process_command("position fen 8/p1p1p1p1/P1P1P1P1/1p1p1p1p/1P1P1P1P/8/6K1/6k1 w - - 0 1", out);
+        uci.process_command("go depth 110 nodes 30000", out);
+        uci.wait_for_search();
+        if (out.str().find("bestmove ") == std::string::npos ||
+            out.str().find("bestmove 0000") != std::string::npos) {
+            std::cerr << "FAIL: deep-ply std::thread search failed: " << out.str() << "\n";
+            return 1;
+        }
+        std::cout << "PASS: deep-ply std::thread stack safety (ply 110 locked endgame)\n";
     }
 
     return 0;
