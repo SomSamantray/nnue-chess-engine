@@ -61,7 +61,8 @@ class TestEvalTools(unittest.TestCase):
             self.assertLessEqual(updated[name], spec.max_val)
 
     def test_spsa_expanded_specs_and_checkpoint_roundtrip(self) -> None:
-        expected = {
+        self.assertEqual(len(DEFAULT_SPECS), 50)
+        core_expected = {
             "RFPMargin",
             "NMPBaseRed",
             "LMRBase",
@@ -74,8 +75,23 @@ class TestEvalTools(unittest.TestCase):
             "LMPBase",
             "CorrHistWeight",
         }
-        self.assertEqual(set(DEFAULT_SPECS.keys()), expected)
+        self.assertTrue(core_expected.issubset(set(DEFAULT_SPECS.keys())))
+        for name in DEFAULT_SPECS:
+            lower = name.lower()
+            for forbidden in ("time", "clock", "overhead", "inc", "ponder"):
+                self.assertNotIn(forbidden, lower, f"Time-management param leaked into short-TC SPSA: {name}")
         self.assertEqual(DEFAULT_TUNING_BOOK.name, "tuning.epd")
+
+        # Verify every single SPSA param matches exact UCI option defaults & bounds advertised by C++ binary
+        if ENGINE_BIN.exists():
+            import subprocess
+            out = subprocess.check_output([str(ENGINE_BIN)], input="uci\nquit\n", text=True)
+            for name, spec in DEFAULT_SPECS.items():
+                expected_line = (
+                    f"option name {name} type spin default {int(spec.default)} "
+                    f"min {int(spec.min_val)} max {int(spec.max_val)}"
+                )
+                self.assertIn(expected_line, out, f"C++/Python SPSA spec mismatch for {name}")
 
         with tempfile.TemporaryDirectory() as td:
             ckpt = Path(td) / "spsa_state.json"

@@ -11,6 +11,67 @@ namespace nnue_chess {
 
 namespace {
 
+struct SearchSpinOpt {
+    const char* name;
+    int SearchParams::* field;
+    int def_val;
+    int min_val;
+    int max_val;
+};
+
+static constexpr SearchSpinOpt SEARCH_SPIN_OPTS[] = {
+    {"RFPMargin", &SearchParams::rfp_margin, 85, 30, 250},
+    {"RFPTtPvBonus", &SearchParams::rfp_ttpv_bonus, 35, 0, 120},
+    {"RFPMaxDepth", &SearchParams::rfp_max_depth, 6, 3, 10},
+    {"RazoringMargin", &SearchParams::razoring_margin, 280, 100, 600},
+    {"NMPBaseRed", &SearchParams::nmp_base_red, 3, 1, 5},
+    {"NMPDepthDiv", &SearchParams::nmp_depth_div, 4, 2, 8},
+    {"NMPEvalDiv", &SearchParams::nmp_eval_div, 200, 80, 400},
+    {"ProbCutMargin", &SearchParams::probcut_margin, 200, 80, 450},
+    {"ProbCutMinDepth", &SearchParams::probcut_min_depth, 5, 3, 8},
+    {"DeltaMargin", &SearchParams::delta_margin, 200, 50, 500},
+    {"FutilityMargin", &SearchParams::futility_margin, 120, 40, 300},
+    {"FutilityMaxDepth", &SearchParams::futility_max_depth, 6, 3, 10},
+    {"LMPBase", &SearchParams::lmp_base, 3, 1, 10},
+    {"LMPMaxDepth", &SearchParams::lmp_max_depth, 4, 2, 8},
+    {"QuietSEEMargin", &SearchParams::quiet_see_margin, 50, 15, 120},
+    {"CapSEEMargin", &SearchParams::cap_see_margin, 90, 30, 200},
+    {"IIRMinDepth", &SearchParams::iir_min_depth, 4, 2, 8},
+    {"LMRBase", &SearchParams::lmr_base, 75, 0, 200},
+    {"LMRDiv", &SearchParams::lmr_div, 225, 100, 400},
+    {"LMRPvRed", &SearchParams::lmr_pv_red, 1024, 256, 2048},
+    {"LMRTtPvRed", &SearchParams::lmr_ttpv_red, 512, 0, 1536},
+    {"LMRNonImprov", &SearchParams::lmr_non_improv, 1024, 256, 2048},
+    {"LMRCutNode", &SearchParams::lmr_cutnode, 2048, 512, 3072},
+    {"LMRTtCap", &SearchParams::lmr_tt_cap, 1024, 0, 2048},
+    {"LMRHistDiv", &SearchParams::lmr_hist_div, 4096, 1500, 12000},
+    {"LMRDeeperBase", &SearchParams::lmr_deeper_base, 60, 15, 150},
+    {"LMRDeeperMult", &SearchParams::lmr_deeper_mult, 2, 0, 8},
+    {"HindsightSwing", &SearchParams::hindsight_swing, 120, 40, 300},
+    {"HindsightMinRed", &SearchParams::hindsight_min_red, 3, 2, 6},
+    {"SEMinDepth", &SearchParams::se_min_depth, 8, 5, 12},
+    {"SEDepthMult", &SearchParams::se_depth_mult, 2, 1, 4},
+    {"SEDoubleMargin", &SearchParams::se_double_margin, 20, 5, 80},
+    {"AspWindow", &SearchParams::asp_window, 35, 10, 150},
+    {"CorrHistWeight", &SearchParams::corrhist_weight, 128, 32, 256},
+    {"PawnCorrWeight", &SearchParams::pawn_corr_weight, 28, 5, 64},
+    {"NonPawnCorrWeight", &SearchParams::nonpawn_corr_weight, 18, 4, 48},
+    {"MinorCorrWeight", &SearchParams::minor_corr_weight, 12, 0, 40},
+    {"MajorCorrWeight", &SearchParams::major_corr_weight, 12, 0, 40},
+    {"Cont1CorrWeight", &SearchParams::cont1_corr_weight, 8, 0, 32},
+    {"Cont2CorrWeight", &SearchParams::cont2_corr_weight, 6, 0, 32},
+    {"Cont1HistWeight", &SearchParams::cont1_hist_weight, 128, 32, 256},
+    {"Cont2HistWeight", &SearchParams::cont2_hist_weight, 128, 32, 256},
+    {"Cont4HistWeight", &SearchParams::cont4_hist_weight, 64, 0, 192},
+    {"HistBonusQuad", &SearchParams::hist_bonus_quad, 16, 4, 40},
+    {"HistBonusLin", &SearchParams::hist_bonus_lin, 32, 0, 100},
+    {"HistBonusMax", &SearchParams::hist_bonus_max, 2000, 600, 4000},
+    {"TTCutoffQuad", &SearchParams::tt_cutoff_quad, 8, 2, 24},
+    {"TTCutoffMax", &SearchParams::tt_cutoff_max, 1000, 300, 2500},
+    {"CapHistDiv", &SearchParams::caphist_div, 8, 2, 32},
+    {"CorrUpdateMax", &SearchParams::corr_update_max, 128, 32, 200},
+};
+
 std::vector<std::string> tokenize(const std::string& line) {
     std::vector<std::string> tokens;
     std::istringstream iss(line);
@@ -139,28 +200,6 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
                 out << "info string Loaded NNUE EvalFile: " << value << "\n" << std::flush;
             }
         }
-    } else if (name == "RFPMargin" && parse_i64(value, ival)) {
-        searcher_.params().rfp_margin = static_cast<int>(std::clamp<int64_t>(ival, 30, 250));
-    } else if (name == "NMPBaseRed" && parse_i64(value, ival)) {
-        searcher_.params().nmp_base_red = static_cast<int>(std::clamp<int64_t>(ival, 1, 5));
-    } else if (name == "LMRBase" && parse_i64(value, ival)) {
-        searcher_.params().lmr_base = static_cast<int>(std::clamp<int64_t>(ival, 0, 200));
-    } else if (name == "LMRDiv" && parse_i64(value, ival)) {
-        searcher_.params().lmr_div = static_cast<int>(std::clamp<int64_t>(ival, 100, 400));
-    } else if (name == "AspWindow" && parse_i64(value, ival)) {
-        searcher_.params().asp_window = static_cast<int>(std::clamp<int64_t>(ival, 10, 150));
-    } else if (name == "DeltaMargin" && parse_i64(value, ival)) {
-        searcher_.params().delta_margin = static_cast<int>(std::clamp<int64_t>(ival, 50, 500));
-    } else if (name == "FutilityMargin" && parse_i64(value, ival)) {
-        searcher_.params().futility_margin = static_cast<int>(std::clamp<int64_t>(ival, 40, 300));
-    } else if (name == "RazoringMargin" && parse_i64(value, ival)) {
-        searcher_.params().razoring_margin = static_cast<int>(std::clamp<int64_t>(ival, 100, 600));
-    } else if (name == "ProbCutMargin" && parse_i64(value, ival)) {
-        searcher_.params().probcut_margin = static_cast<int>(std::clamp<int64_t>(ival, 80, 450));
-    } else if (name == "LMPBase" && parse_i64(value, ival)) {
-        searcher_.params().lmp_base = static_cast<int>(std::clamp<int64_t>(ival, 1, 10));
-    } else if (name == "CorrHistWeight" && parse_i64(value, ival)) {
-        searcher_.params().corrhist_weight = static_cast<int>(std::clamp<int64_t>(ival, 32, 256));
     } else if (name == "SyzygyPath") {
         bool ok = syzygy::init(value);
         std::lock_guard<std::mutex> lock(out_mtx_);
@@ -194,6 +233,14 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
         searcher_.params().syzygy_probe_depth = static_cast<int>(std::clamp<int64_t>(ival, 1, 100));
     } else if (name == "SyzygyProbeLimit" && parse_i64(value, ival)) {
         searcher_.params().syzygy_probe_limit = static_cast<int>(std::clamp<int64_t>(ival, 0, 7));
+    } else if (parse_i64(value, ival)) {
+        for (const auto& opt : SEARCH_SPIN_OPTS) {
+            if (name == opt.name) {
+                searcher_.params().*(opt.field) =
+                    static_cast<int>(std::clamp<int64_t>(ival, opt.min_val, opt.max_val));
+                break;
+            }
+        }
     }
 }
 
@@ -292,19 +339,12 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "option name DualNetThreshold type spin default " << NNUE_DEFAULT_DUAL_THRESHOLD << " min 0 max 2000\n"
             << "option name SyzygyPath type string default <empty>\n"
             << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
-            << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n"
-            << "option name RFPMargin type spin default 85 min 30 max 250\n"
-            << "option name NMPBaseRed type spin default 3 min 1 max 5\n"
-            << "option name LMRBase type spin default 75 min 0 max 200\n"
-            << "option name LMRDiv type spin default 225 min 100 max 400\n"
-            << "option name AspWindow type spin default 35 min 10 max 150\n"
-            << "option name DeltaMargin type spin default 200 min 50 max 500\n"
-            << "option name FutilityMargin type spin default 120 min 40 max 300\n"
-            << "option name RazoringMargin type spin default 280 min 100 max 600\n"
-            << "option name ProbCutMargin type spin default 200 min 80 max 450\n"
-            << "option name LMPBase type spin default 3 min 1 max 10\n"
-            << "option name CorrHistWeight type spin default 128 min 32 max 256\n"
-            << "uciok\n"
+            << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n";
+        for (const auto& opt : SEARCH_SPIN_OPTS) {
+            out << "option name " << opt.name << " type spin default " << opt.def_val
+                << " min " << opt.min_val << " max " << opt.max_val << "\n";
+        }
+        out << "uciok\n"
             << std::flush;
     } else if (cmd == "ucinewgame") {
         stop_and_join();
