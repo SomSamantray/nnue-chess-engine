@@ -119,7 +119,7 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
     int64_t ival = 0;
     if (name == "Hash") {
         if (parse_i64(value, ival)) {
-            int64_t clamped = std::clamp<int64_t>(ival, 1, 1024);
+            int64_t clamped = std::clamp<int64_t>(ival, 1, static_cast<int64_t>(TranspositionTable::MAX_HASH_MB));
             searcher_.set_hash_mb(static_cast<size_t>(clamped));
         }
     } else if (name == "Threads") {
@@ -255,7 +255,7 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
         std::lock_guard<std::mutex> lock(out_mtx_);
         out << "id name NNUE-Chess 1.0\n"
             << "id author SomSamantray\n"
-            << "option name Hash type spin default 64 min 1 max 1024\n"
+            << "option name Hash type spin default 64 min 1 max " << TranspositionTable::MAX_HASH_MB << "\n"
             << "option name Threads type spin default 1 min 1 max 64\n"
             << "option name EvalFile type string default <empty>\n"
             << "option name SyzygyPath type string default <empty>\n"

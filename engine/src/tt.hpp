@@ -33,10 +33,12 @@ struct AtomicTTEntry {
 
 class TranspositionTable {
 public:
+    static constexpr size_t MAX_HASH_MB = 16384;
+
     explicit TranspositionTable(size_t mb = 64) { resize_mb(mb); }
 
     void resize_mb(size_t mb) {
-        mb = std::clamp<size_t>(mb, 1, 1024);
+        mb = std::clamp<size_t>(mb, 1, MAX_HASH_MB);
         size_t bytes = mb * 1024ULL * 1024ULL;
         size_t raw_entries = std::max<size_t>(1, bytes / sizeof(AtomicTTEntry));
         size_t count = 1;
