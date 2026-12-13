@@ -739,7 +739,7 @@ int NNUENetwork::evaluate_v4_scalar_reference(const NNUEAccumulator& acc, Color 
     const int8_t* l1_w = v4_l1_packed_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(H) * static_cast<size_t>(L2);
     const int32_t* l1_b = v4_l1_bias_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L2);
 
-    alignas(64) int32_t acc_l1[NNUE_V4_MAX_L2_SIZE];
+    alignas(64) int32_t acc_l1[NNUE_V4_MAX_L2_SIZE]{};
     for (int j = 0; j < L2; ++j) acc_l1[j] = l1_b[j];
     for (int c = 0; c < num_chunks; ++c) {
         const int base = c * 4;
@@ -756,7 +756,7 @@ int NNUENetwork::evaluate_v4_scalar_reference(const NNUEAccumulator& acc, Color 
 
     const int32_t skip_raw = acc_l1[0];
 
-    alignas(64) int8_t hl2[NNUE_V4_MAX_L2_SIZE];
+    alignas(64) int8_t hl2[NNUE_V4_MAX_L2_SIZE]{};
     for (int j = 0; j < L2; ++j) {
         int32_t v = std::clamp<int32_t>(acc_l1[j] >> 6, 0, 127);
         hl2[j] = static_cast<int8_t>((v * v) >> 7);
@@ -766,7 +766,7 @@ int NNUENetwork::evaluate_v4_scalar_reference(const NNUEAccumulator& acc, Color 
     const int8_t* l2_w = v4_l2_packed_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L2) * static_cast<size_t>(L3);
     const int32_t* l2_b = v4_l2_bias_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L3);
 
-    alignas(64) int32_t acc_l2[NNUE_V4_MAX_L3_SIZE];
+    alignas(64) int32_t acc_l2[NNUE_V4_MAX_L3_SIZE]{};
     for (int k = 0; k < L3; ++k) acc_l2[k] = l2_b[k];
     for (int c = 0; c < l2_chunks; ++c) {
         const int base = c * 4;
