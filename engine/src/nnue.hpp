@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -60,15 +61,18 @@ constexpr uint32_t NNUE_VERSION = 1;
 constexpr uint32_t NNUE_V2_VERSION = 2;
 constexpr uint32_t NNUE_V3_VERSION = 3;
 constexpr uint32_t NNUE_V4_VERSION = 4;
+constexpr uint32_t NNUE_V5_VERSION = 5;
 constexpr int NNUE_INPUT_SIZE = 768;
 constexpr int NNUE_HIDDEN_SIZE = 512;
 constexpr int NNUE_V2_KING_BUCKETS = 8;
 constexpr int NNUE_V3_KING_BUCKETS = 16;
 constexpr int NNUE_V4_KING_BUCKETS = 16;
-constexpr int NNUE_MAX_KING_BUCKETS = 16;
+constexpr int NNUE_V5_KING_BUCKETS = 32;
+constexpr int NNUE_MAX_KING_BUCKETS = 32;
 constexpr int NNUE_V2_HIDDEN_SIZE = 1024;
 constexpr int NNUE_V3_HIDDEN_SIZE = 1024;
 constexpr int NNUE_V4_HIDDEN_SIZE = 1024;
+constexpr int NNUE_V5_HIDDEN_SIZE = 1024;
 constexpr int NNUE_V4_L2_SIZE = 16;
 constexpr int NNUE_V4_L3_SIZE = 32;
 constexpr int NNUE_V4_MAX_L2_SIZE = 64;
@@ -76,7 +80,9 @@ constexpr int NNUE_V4_MAX_L3_SIZE = 64;
 constexpr int NNUE_V2_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_V3_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_V4_OUTPUT_BUCKETS = 8;
-constexpr int NNUE_MAX_HIDDEN_SIZE = 1024;
+constexpr int NNUE_V5_OUTPUT_BUCKETS = 8;
+constexpr int NNUE_MAX_HIDDEN_SIZE = 1536;
+constexpr int NNUE_DEFAULT_DUAL_THRESHOLD = 220;
 constexpr int NNUE_QA = 255;
 constexpr int NNUE_QB = 64;
 constexpr int NNUE_V4_Q1 = 64;
@@ -111,6 +117,18 @@ constexpr std::array<int, 64> NNUE_V3_KING_BUCKET_MAP = {
     14, 14, 15, 15, 15, 15, 14, 14,
 };
 
+// 32 horizontal-symmetric king buckets (one unique bucket per mirrored king square, a1=0 .. h8=63).
+constexpr std::array<int, 64> NNUE_V5_KING_BUCKET_MAP = {
+     0,  1,  2,  3,  3,  2,  1,  0,
+     4,  5,  6,  7,  7,  6,  5,  4,
+     8,  9, 10, 11, 11, 10,  9,  8,
+    12, 13, 14, 15, 15, 14, 13, 12,
+    16, 17, 18, 19, 19, 18, 17, 16,
+    20, 21, 22, 23, 23, 22, 21, 20,
+    24, 25, 26, 27, 27, 26, 25, 24,
+    28, 29, 30, 31, 31, 30, 29, 28,
+};
+
 inline int nnue_feature_index(Color perspective, Piece piece, Square sq) {
     Color pc = piece_color(piece);
     int pt = static_cast<int>(piece_type(piece));
@@ -131,7 +149,14 @@ inline int nnue_v3_king_bucket(Color perspective, Square king_sq) {
     return NNUE_V3_KING_BUCKET_MAP[static_cast<size_t>(oriented)];
 }
 
+inline int nnue_v5_king_bucket(Color perspective, Square king_sq) {
+    int oriented = (perspective == WHITE) ? static_cast<int>(king_sq)
+                                          : static_cast<int>(mirror_square(king_sq));
+    return NNUE_V5_KING_BUCKET_MAP[static_cast<size_t>(oriented)];
+}
+
 inline int nnue_king_bucket(uint32_t version, Color perspective, Square king_sq) {
+    if (version >= NNUE_V5_VERSION) return nnue_v5_king_bucket(perspective, king_sq);
     if (version >= NNUE_V3_VERSION) return nnue_v3_king_bucket(perspective, king_sq);
     if (version == NNUE_V2_VERSION) return nnue_v2_king_bucket(perspective, king_sq);
     return 0;
@@ -192,6 +217,14 @@ public:
     bool load_from_bytes(const uint8_t* data, size_t size, std::string* error_out = nullptr);
     void unload();
 
+    bool load_small_from_file(const std::string& path, std::string* error_out = nullptr);
+    bool load_small_from_bytes(const uint8_t* data, size_t size, std::string* error_out = nullptr);
+    void unload_small();
+    bool has_small() const { return small_net_ && small_net_->is_loaded(); }
+    const NNUENetwork& small() const { return *small_net_; }
+    int dual_threshold() const { return dual_threshold_; }
+    void set_dual_threshold(int cp) { dual_threshold_ = std::clamp(cp, 0, 2000); }
+
     bool is_loaded() const { return loaded_; }
     uint32_t version() const { return version_; }
     int hidden_size() const { return hidden_size_; }
@@ -242,6 +275,8 @@ private:
     std::vector<int32_t> v4_l2_bias_;    // [output_buckets * L3]
     std::vector<int8_t> v4_l3_weights_;  // [output_buckets * L3]
     std::vector<int32_t> v4_l3_bias_;    // [output_buckets]
+    std::unique_ptr<NNUENetwork> small_net_;
+    int dual_threshold_ = NNUE_DEFAULT_DUAL_THRESHOLD;
 };
 
 class NNUEStack {
@@ -255,8 +290,17 @@ public:
     int evaluate(const NNUENetwork& net, const Position& pos);
 
 private:
+    FinnyEntry& finny_slot(int perspective, int bucket, bool mirror) {
+        size_t idx = (static_cast<size_t>(perspective) * static_cast<size_t>(NNUE_MAX_KING_BUCKETS) +
+                      static_cast<size_t>(bucket)) *
+                         2ULL +
+                     static_cast<size_t>(mirror ? 1 : 0);
+        return finny_[idx];
+    }
+
     std::vector<NNUEStackEntry> stack_;
-    std::array<std::array<std::array<FinnyEntry, 2>, NNUE_MAX_KING_BUCKETS>, 2> finny_{};
+    std::vector<FinnyEntry> finny_;
+    std::unique_ptr<NNUEStack> small_stack_;
     size_t top_idx_ = 0;
 };
 

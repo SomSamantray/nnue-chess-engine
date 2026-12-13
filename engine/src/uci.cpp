@@ -171,6 +171,23 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
         } else {
             out << "info string SyzygyPath initialized with 0 tables: " << value << "\n" << std::flush;
         }
+    } else if (name == "EvalFileSmall") {
+        if (value.empty() || value == "<empty>") {
+            net_.unload_small();
+            std::lock_guard<std::mutex> lock(out_mtx_);
+            out << "info string Cleared EvalFileSmall\n" << std::flush;
+        } else {
+            std::string err;
+            bool ok = net_.load_small_from_file(value, &err);
+            std::lock_guard<std::mutex> lock(out_mtx_);
+            if (ok) {
+                out << "info string Loaded NNUE EvalFileSmall: " << value << "\n" << std::flush;
+            } else {
+                out << "info string EvalFileSmall load failed: " << err << "\n" << std::flush;
+            }
+        }
+    } else if (name == "DualNetThreshold" && parse_i64(value, ival)) {
+        net_.set_dual_threshold(static_cast<int>(std::clamp<int64_t>(ival, 0, 2000)));
     } else if (name == "Ponder") {
         ponder_enabled_ = (value == "true" || value == "1");
     } else if (name == "SyzygyProbeDepth" && parse_i64(value, ival)) {
@@ -271,6 +288,8 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "option name Threads type spin default 1 min 1 max 64\n"
             << "option name Ponder type check default false\n"
             << "option name EvalFile type string default <empty>\n"
+            << "option name EvalFileSmall type string default <empty>\n"
+            << "option name DualNetThreshold type spin default " << NNUE_DEFAULT_DUAL_THRESHOLD << " min 0 max 2000\n"
             << "option name SyzygyPath type string default <empty>\n"
             << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
             << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n"
@@ -356,8 +375,8 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
     } else if (cmd == "nnuestats") {
         stop_and_join();
         std::lock_guard<std::mutex> lock(out_mtx_);
-        if (!net_.is_loaded() || net_.version() != NNUE_V4_VERSION) {
-            out << "nnuestats version " << (net_.is_loaded() ? net_.version() : 0) << " (NNUEV4 not loaded)\n" << std::flush;
+        if (!net_.is_loaded() || net_.version() < NNUE_V4_VERSION) {
+            out << "nnuestats version " << (net_.is_loaded() ? net_.version() : 0) << " (NNUEV4/V5 not loaded)\n" << std::flush;
         } else {
             static constexpr const char* STATS_FENS[12] = {
                 "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -375,6 +394,7 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             };
             int sum_nnz = 0;
             int sum_tot = 0;
+            int small_routed = 0;
             for (const char* fen : STATS_FENS) {
                 Position bp;
                 bp.set_fen(fen);
@@ -382,12 +402,26 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
                 net_.measure_v4_nnz_stats(bp, nnz, tot);
                 sum_nnz += nnz;
                 sum_tot += tot;
+                if (net_.has_small()) {
+                    int se = net_.small().evaluate_position(bp);
+                    if (std::abs(se) >= net_.dual_threshold()) {
+                        ++small_routed;
+                    }
+                }
             }
             double pct = sum_tot > 0 ? (100.0 * static_cast<double>(sum_nnz) / static_cast<double>(sum_tot)) : 0.0;
-            out << "nnuestats version 4 hidden " << net_.hidden_size()
+            out << "nnuestats version " << net_.version()
+                << " king_buckets " << net_.king_buckets()
+                << " hidden " << net_.hidden_size()
                 << " l2 " << net_.l2_size() << " l3 " << net_.l3_size()
                 << " nnz_chunks " << sum_nnz << "/" << sum_tot
-                << " density_pct " << pct << "\n" << std::flush;
+                << " density_pct " << pct;
+            if (net_.has_small()) {
+                out << " dual_small_hidden " << net_.small().hidden_size()
+                    << " dual_threshold " << net_.dual_threshold()
+                    << " dual_small_routed " << small_routed << "/12";
+            }
+            out << "\n" << std::flush;
         }
     } else if (cmd == "quit") {
         stop_and_join();

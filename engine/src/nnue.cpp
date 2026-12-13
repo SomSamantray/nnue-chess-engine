@@ -72,6 +72,28 @@ void NNUENetwork::unload() {
     v4_l3_bias_.clear();
 }
 
+bool NNUENetwork::load_small_from_file(const std::string& path, std::string* error_out) {
+    auto candidate = std::make_unique<NNUENetwork>();
+    if (!candidate->load_from_file(path, error_out)) {
+        return false;
+    }
+    small_net_ = std::move(candidate);
+    return true;
+}
+
+bool NNUENetwork::load_small_from_bytes(const uint8_t* data, size_t size, std::string* error_out) {
+    auto candidate = std::make_unique<NNUENetwork>();
+    if (!candidate->load_from_bytes(data, size, error_out)) {
+        return false;
+    }
+    small_net_ = std::move(candidate);
+    return true;
+}
+
+void NNUENetwork::unload_small() {
+    small_net_.reset();
+}
+
 bool NNUENetwork::load_from_file(const std::string& path, std::string* error_out) {
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
@@ -79,7 +101,7 @@ bool NNUENetwork::load_from_file(const std::string& path, std::string* error_out
         return false;
     }
     std::streamsize sz = ifs.tellg();
-    if (sz < static_cast<std::streamsize>(sizeof(NNUEHeader)) || sz > 128 * 1024 * 1024) {
+    if (sz < static_cast<std::streamsize>(sizeof(NNUEHeader)) || sz > 256 * 1024 * 1024) {
         if (error_out) *error_out = "NNUE file size out of valid bounds";
         return false;
     }
@@ -106,20 +128,22 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
     static constexpr char MAGIC_V2[8] = {'N', 'N', 'U', 'E', 'V', '2', '\0', '\0'};
     static constexpr char MAGIC_V3[8] = {'N', 'N', 'U', 'E', 'V', '3', '\0', '\0'};
     static constexpr char MAGIC_V4[8] = {'N', 'N', 'U', 'E', 'V', '4', '\0', '\0'};
+    static constexpr char MAGIC_V5[8] = {'N', 'N', 'U', 'E', 'V', '5', '\0', '\0'};
 
     bool is_v1 = (std::memcmp(data, MAGIC_V1, 8) == 0);
     bool is_v2 = (std::memcmp(data, MAGIC_V2, 8) == 0);
     bool is_v3 = (std::memcmp(data, MAGIC_V3, 8) == 0);
     bool is_v4 = (std::memcmp(data, MAGIC_V4, 8) == 0);
-    if (!is_v1 && !is_v2 && !is_v3 && !is_v4) {
+    bool is_v5 = (std::memcmp(data, MAGIC_V5, 8) == 0);
+    if (!is_v1 && !is_v2 && !is_v3 && !is_v4 && !is_v5) {
         if (error_out) *error_out = "Invalid NNUE magic header";
         return false;
     }
 
-    if (is_v4) {
+    if (is_v4 || is_v5) {
         const size_t header_bytes = sizeof(NNUEHeaderV4);
         if (size < header_bytes) {
-            if (error_out) *error_out = "NNUEV4 buffer too small for header";
+            if (error_out) *error_out = is_v5 ? "NNUEV5 buffer too small for header" : "NNUEV4 buffer too small for header";
             return false;
         }
         uint32_t version = read_u32_le(data + 8);
@@ -136,12 +160,14 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
         uint32_t scale = read_u32_le(data + 52);
         uint32_t expected_crc = read_u32_le(data + 56);
 
-        if (version != NNUE_V4_VERSION) {
-            if (error_out) *error_out = "Unsupported NNUEV4 format version: " + std::to_string(version);
+        const uint32_t expected_ver = is_v5 ? NNUE_V5_VERSION : NNUE_V4_VERSION;
+        const uint32_t expected_kb = static_cast<uint32_t>(is_v5 ? NNUE_V5_KING_BUCKETS : NNUE_V4_KING_BUCKETS);
+        if (version != expected_ver) {
+            if (error_out) *error_out = "Unsupported NNUEV4/V5 format version: " + std::to_string(version);
             return false;
         }
         if (input_size != static_cast<uint32_t>(NNUE_INPUT_SIZE) ||
-            king_buckets != static_cast<uint32_t>(NNUE_V4_KING_BUCKETS) ||
+            king_buckets != expected_kb ||
             output_buckets != static_cast<uint32_t>(NNUE_V4_OUTPUT_BUCKETS) ||
             hidden_size == 0 || hidden_size > static_cast<uint32_t>(NNUE_MAX_HIDDEN_SIZE) ||
             (hidden_size % 128) != 0 ||
@@ -149,7 +175,7 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
             (l2_size % 16) != 0 ||
             l3_size == 0 || l3_size > static_cast<uint32_t>(NNUE_V4_MAX_L3_SIZE) ||
             (l3_size % 16) != 0) {
-            if (error_out) *error_out = "Incompatible NNUEV4 architecture dimensions";
+            if (error_out) *error_out = "Incompatible NNUEV4/V5 architecture dimensions";
             return false;
         }
         if (qa != static_cast<uint32_t>(NNUE_QA) ||
@@ -1070,7 +1096,7 @@ void NNUENetwork::measure_v4_nnz_stats(const Position& pos, int& nnz_chunks, int
 }
 
 int NNUENetwork::evaluate_accumulator(const NNUEAccumulator& acc, Color stm) const {
-    if (version_ == NNUE_V4_VERSION) {
+    if (version_ >= NNUE_V4_VERSION) {
         return evaluate_v4_accumulator(acc, stm);
     }
 
@@ -1278,6 +1304,12 @@ int NNUENetwork::evaluate_accumulator(const NNUEAccumulator& acc, Color stm) con
 }
 
 int NNUENetwork::evaluate_position(const Position& pos) const {
+    if (has_small()) {
+        int se = small_net_->evaluate_position(pos);
+        if (std::abs(se) >= dual_threshold_) {
+            return se;
+        }
+    }
     NNUEAccumulator acc;
     refresh_accumulator(pos, acc);
     return evaluate_accumulator(acc, pos.side_to_move());
@@ -1285,16 +1317,23 @@ int NNUENetwork::evaluate_position(const Position& pos) const {
 
 NNUEStack::NNUEStack() {
     stack_.resize(MAX_PLY + 8);
+    finny_.resize(2ULL * static_cast<size_t>(NNUE_MAX_KING_BUCKETS) * 2ULL);
 }
 
 void NNUEStack::reset(const NNUENetwork& net, const Position& pos) {
     top_idx_ = 0;
     if (stack_.empty()) stack_.resize(MAX_PLY + 8);
-    for (int p = 0; p < 2; ++p) {
-        for (int b = 0; b < NNUE_MAX_KING_BUCKETS; ++b) {
-            finny_[p][b][0].initialized = false;
-            finny_[p][b][1].initialized = false;
-        }
+    if (finny_.size() < 2ULL * static_cast<size_t>(NNUE_MAX_KING_BUCKETS) * 2ULL) {
+        finny_.resize(2ULL * static_cast<size_t>(NNUE_MAX_KING_BUCKETS) * 2ULL);
+    }
+    for (auto& f : finny_) {
+        f.initialized = false;
+    }
+    if (net.has_small()) {
+        if (!small_stack_) small_stack_ = std::make_unique<NNUEStack>();
+        small_stack_->reset(net.small(), pos);
+    } else {
+        small_stack_.reset();
     }
     net.refresh_accumulator(pos, stack_[0].acc);
     stack_[0].wk = pos.king_sq(WHITE);
@@ -1304,14 +1343,14 @@ void NNUEStack::reset(const NNUENetwork& net, const Position& pos) {
 
     if (net.version() >= NNUE_V2_VERSION) {
         const auto& a = stack_[0].acc;
-        auto& fw = finny_[WHITE][a.white_bucket][a.white_mirror ? 1 : 0];
+        auto& fw = finny_slot(WHITE, a.white_bucket, a.white_mirror);
         std::memcpy(fw.acc.data(), a.white.data(), static_cast<size_t>(net.hidden_size()) * sizeof(int16_t));
         for (int pt = 0; pt < 6; ++pt) fw.by_type[pt] = pos.pieces(static_cast<PieceType>(pt));
         fw.by_color[0] = pos.pieces(WHITE);
         fw.by_color[1] = pos.pieces(BLACK);
         fw.initialized = true;
 
-        auto& fb = finny_[BLACK][a.black_bucket][a.black_mirror ? 1 : 0];
+        auto& fb = finny_slot(BLACK, a.black_bucket, a.black_mirror);
         std::memcpy(fb.acc.data(), a.black.data(), static_cast<size_t>(net.hidden_size()) * sizeof(int16_t));
         for (int pt = 0; pt < 6; ++pt) fb.by_type[pt] = pos.pieces(static_cast<PieceType>(pt));
         fb.by_color[0] = pos.pieces(WHITE);
@@ -1321,7 +1360,9 @@ void NNUEStack::reset(const NNUENetwork& net, const Position& pos) {
 }
 
 void NNUEStack::push_apply(const NNUENetwork& net, const Position& pos, const DirtyList& dirty) {
-    (void)net;
+    if (net.has_small() && small_stack_) {
+        small_stack_->push_apply(net.small(), pos, dirty);
+    }
     if (top_idx_ + 1 >= stack_.size()) {
         stack_.resize(stack_.size() * 2);
     }
@@ -1335,6 +1376,7 @@ void NNUEStack::push_apply(const NNUENetwork& net, const Position& pos, const Di
 }
 
 void NNUEStack::pop() {
+    if (small_stack_) small_stack_->pop();
     if (top_idx_ > 0) --top_idx_;
 }
 
@@ -1403,7 +1445,7 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
             }
         } else {
             net.refresh_perspective_finny(pos, WHITE, dst.acc.white.data(),
-                                          finny_[WHITE][wb][wm ? 1 : 0], wb, wm);
+                                          finny_slot(WHITE, wb, wm), wb, wm);
         }
 
         if (can_inc_b) {
@@ -1414,7 +1456,7 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
             }
         } else {
             net.refresh_perspective_finny(pos, BLACK, dst.acc.black.data(),
-                                          finny_[BLACK][bb][bm ? 1 : 0], bb, bm);
+                                          finny_slot(BLACK, bb, bm), bb, bm);
         }
         dst.computed = true;
         return;
@@ -1441,6 +1483,12 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
 }
 
 int NNUEStack::evaluate(const NNUENetwork& net, const Position& pos) {
+    if (net.has_small() && small_stack_) {
+        int se = small_stack_->evaluate(net.small(), pos);
+        if (std::abs(se) >= net.dual_threshold()) {
+            return se;
+        }
+    }
     materialize(net, pos);
     return net.evaluate_accumulator(stack_[top_idx_].acc, pos.side_to_move());
 }
