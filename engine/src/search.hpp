@@ -43,10 +43,13 @@ struct SearchLimits {
     int moves_to_go = 0;
     bool has_clock = false;
     bool infinite = false;
+    bool ponder = false;
 };
 
 struct SearchResult {
     Move best_move = MOVE_NONE;
+    Move ponder_move = MOVE_NONE;
+    std::vector<Move> pv;
     int score = 0;
     int depth = 0;
     uint64_t nodes = 0;
@@ -55,11 +58,12 @@ struct SearchResult {
 };
 
 struct SearchStackEntry {
-    int static_eval = 0;
+    int static_eval = TT_EVAL_NONE;
     Move move = MOVE_NONE;
     Piece moved_piece = NO_PIECE;
     Move excluded_move = MOVE_NONE;
     int double_extensions = 0;
+    int reduction = 0;
 };
 
 struct SearchWorker {
@@ -77,12 +81,16 @@ struct SearchWorker {
     std::array<std::array<Move, 64>, 12> countermove{};
     std::array<std::array<std::array<int16_t, 64>, 64>, 2> history{};
     std::array<std::array<std::array<int16_t, 6>, 64>, 12> cap_history{};
-    std::vector<int16_t> cont_history;       // [12 * 64 * 12 * 64]
+    std::vector<int16_t> cont_history;       // [12 * 64 * 12 * 64] (1/2/4-ply)
     std::vector<int16_t> corrhist;           // [2 * CORRHIST_SIZE] (pawn)
     std::vector<int16_t> non_pawn_corrhist;  // [2 * 2 * CORRHIST_SIZE] (stm x piece_color)
     std::vector<int16_t> minor_corrhist;     // [2 * CORRHIST_SIZE] (knight/bishop/king)
+    std::vector<int16_t> major_corrhist;     // [2 * CORRHIST_SIZE] (rook/queen/king)
     std::array<std::array<std::array<int16_t, 64>, 12>, 2> cont_corrhist{};
+    std::array<std::array<std::array<int16_t, 64>, 12>, 2> cont2_corrhist{};
     std::array<std::array<uint64_t, 64>, 64> root_nodes{};
+    std::vector<Move> pv_table;              // [MAX_PLY * MAX_PLY] triangular PV
+    std::array<int, MAX_PLY + 4> pv_len{};
     std::array<MovePickerScratch, MAX_PLY + 4> main_mp_scratch{};
     std::array<MovePickerScratch, MAX_PLY + 4> aux_mp_scratch{};
 
@@ -105,7 +113,12 @@ public:
     void set_threads(int n);
     int threads() const { return num_threads_; }
     void clear_tt();
-    void request_stop() { stop_flag_.store(true, std::memory_order_relaxed); }
+    void prepare_go(bool ponder);
+    void request_stop() {
+        stop_flag_.store(true, std::memory_order_release);
+        pondering_.store(false, std::memory_order_release);
+    }
+    void ponderhit();
 
     SearchParams& params() { return params_; }
     const SearchParams& params() const { return params_; }
@@ -114,7 +127,7 @@ public:
 
     SearchResult search(Position& pos, const NNUENetwork& net, const SearchLimits& limits,
                         bool print_uci_info = true, std::ostream* out = nullptr,
-                        std::mutex* out_mtx = nullptr);
+                        std::mutex* out_mtx = nullptr, bool flags_prepared = false);
 
 private:
     int alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, int depth, int ply,
@@ -127,6 +140,7 @@ private:
     int apply_corrhist(const SearchWorker& w, const Position& pos, int raw_eval, int ply) const;
     void update_corrhist(SearchWorker& w, const Position& pos, int diff, int depth, int ply);
     void check_limits(SearchWorker& w);
+    int64_t elapsed_ms() const;
     uint64_t total_nodes() const;
     uint64_t total_tb_hits() const;
     void helper_loop(SearchWorker& w, Position pos, const NNUENetwork& net, int max_d);
@@ -139,9 +153,10 @@ private:
     std::array<std::array<int, MAX_MOVES>, MAX_PLY> lmr_table_{};
 
     std::atomic<bool> stop_flag_{false};
+    std::atomic<bool> pondering_{false};
+    std::atomic<int64_t> start_time_ns_{0};
     int tb_max_pieces_ = 0;
     uint64_t max_nodes_ = 0;
-    std::chrono::steady_clock::time_point start_time_{};
     int64_t soft_limit_ms_ = 0;
     int64_t hard_limit_ms_ = 0;
 };

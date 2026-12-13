@@ -15,6 +15,9 @@ POLYGLOT_BOOK="${POLYGLOT_BOOK:-}"
 SYZYGY_PATH="${SYZYGY_PATH:-}"
 ONLINE_EGTB_ENABLED="${ONLINE_EGTB_ENABLED:-false}"
 ENGINE_THREADS="${ENGINE_THREADS:-1}"
+ENGINE_HASH="${ENGINE_HASH:-256}"
+PONDER_ENABLED="${PONDER_ENABLED:-false}"
+SYZYGY_PROBE_LIMIT="${SYZYGY_PROBE_LIMIT:-5}"
 LICHESS_BOT_DIR="${LICHESS_BOT_DIR:-$REPO_ROOT/../lichess-bot}"
 
 CHECK_ONLY=false
@@ -68,13 +71,18 @@ if [ "$ONLINE_EGTB_ENABLED" != "true" ] && [ "$ONLINE_EGTB_ENABLED" != "false" ]
   exit 1
 fi
 
+if [ "$PONDER_ENABLED" != "true" ] && [ "$PONDER_ENABLED" != "false" ]; then
+  echo "ERROR: PONDER_ENABLED must be 'true' or 'false' (got '$PONDER_ENABLED')" >&2
+  exit 1
+fi
+
 RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nnue-lichess-XXXXXX")"
 chmod 700 "$RUNTIME_DIR"
 cleanup() { rm -rf "$RUNTIME_DIR"; }
 trap cleanup EXIT
 
 RUNTIME_CFG="$RUNTIME_DIR/config.yml"
-python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" "$SYZYGY_PATH" "$SYZYGY_ENABLED" "$ONLINE_EGTB_ENABLED" "$ENGINE_THREADS" "$ENGINE_SYZYGY_PATH" <<'PY'
+python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" "$SYZYGY_PATH" "$SYZYGY_ENABLED" "$ONLINE_EGTB_ENABLED" "$ENGINE_THREADS" "$ENGINE_SYZYGY_PATH" "$ENGINE_HASH" "$PONDER_ENABLED" "$SYZYGY_PROBE_LIMIT" <<'PY'
 import os, sys
 (
     template_path,
@@ -88,7 +96,10 @@ import os, sys
     online_egtb_enabled,
     engine_threads,
     engine_syzygy_path,
-) = sys.argv[1:12]
+    engine_hash,
+    ponder_enabled,
+    syzygy_probe_limit,
+) = sys.argv[1:15]
 token = os.environ["LICHESS_BOT_TOKEN"]
 text = open(template_path, "r", encoding="utf-8").read()
 text = (
@@ -102,6 +113,9 @@ text = (
         .replace("__ONLINE_EGTB_ENABLED__", online_egtb_enabled)
         .replace("__ENGINE_THREADS__", engine_threads)
         .replace("__ENGINE_SYZYGY_PATH__", engine_syzygy_path)
+        .replace("__ENGINE_HASH__", engine_hash)
+        .replace("__PONDER_ENABLED__", ponder_enabled)
+        .replace("__SYZYGY_PROBE_LIMIT__", syzygy_probe_limit)
 )
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -120,6 +134,9 @@ for placeholder in (
     "__ONLINE_EGTB_ENABLED__",
     "__ENGINE_THREADS__",
     "__ENGINE_SYZYGY_PATH__",
+    "__ENGINE_HASH__",
+    "__PONDER_ENABLED__",
+    "__SYZYGY_PROBE_LIMIT__",
 ):
     assert placeholder not in cfg, f"Placeholder {placeholder} was not substituted"
 assert "concurrency: 1" in cfg, "concurrency cap missing"

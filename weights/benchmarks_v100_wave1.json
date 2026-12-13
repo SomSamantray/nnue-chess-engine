@@ -1,0 +1,106 @@
+{
+  "release": "v100 Wave 1 (Super-GM Core + 4-Way TT + UCI Ponder + 6-Piece Syzygy)",
+  "date": "2026-12-13",
+  "production_network": "weights/best_v3.nnue",
+  "engine_upgrades": [
+    "64-byte 4-way lockless XOR-verified atomic TTCluster with cached raw_eval, tt_pv bit, prefetch, and Linux 2 MiB MADV_HUGEPAGE",
+    "7-table Correction History (pawn, non-pawn white/black, minor, major rook/queen/king, 1-ply & 2-ply continuation)",
+    "4-ply Continuation History (1/2/4-ply), quiet TT-cutoff history bonus, surprise-beta-cutoff depth boost",
+    "1024-unit fractional-ply LMR with tt_pv protection, non-PV tt_capture reduction, deeper LMR re-search, and guarded hindsight un-reduction",
+    "Dedicated depth >= 6 interior 6-piece Syzygy WDL probe floor supporting colon-separated 5-piece RAM + 6-piece disk SyzygyPath",
+    "Full race-free UCI Ponder (option name Ponder, prepare_go sync flags, triangular PV with legality/draw hygiene, go ponder, ponderhit, bestmove ... ponder ...)"
+  ],
+  "oracle_arm64_neoverse_n1_2core_12gb": {
+    "idle_1core_bench_11_pgo_v3": {
+      "nodes": 839780,
+      "nps": 794493,
+      "ms": 1057,
+      "baseline_v18_nps": 816553,
+      "baseline_v18_ms": 1121
+    },
+    "idle_2core_hash_4096_startpos_movetime_2500": {
+      "depth_reached": 17,
+      "time_to_depth_17_ms": 1641,
+      "nps_range": "1,473,039 - 1,536,883",
+      "baseline_v18_depth_17_ms": 2100
+    },
+    "syzygy_6piece_cold_cache_probe": {
+      "tables_staged": 195,
+      "promotion_closed": true,
+      "size_gb": 24.0,
+      "root_krpvkrp_probe_ms": 1,
+      "interior_krppvkrp_depth_14_ms": 29,
+      "interior_krppvkrp_tbhits": 294,
+      "interior_krppvkrp_nps": 1125758
+    }
+  },
+  "matches": {
+    "stc_v100_wave1_vs_v18_main": {
+      "tc": "3+0.03",
+      "games": 240,
+      "wins": 105,
+      "draws": 45,
+      "losses": 90,
+      "elo": 21.74,
+      "elo_err": 38.28,
+      "nelo": 25.14,
+      "llr": 0.52,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "ltc_v100_wave1_vs_v18_main": {
+      "tc": "30+0.3",
+      "games": 100,
+      "wins": 30,
+      "draws": 42,
+      "losses": 28,
+      "elo": 6.95,
+      "elo_err": 44.35,
+      "nelo": 10.73,
+      "llr": 0.04,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "ponder_stress_threads2": {
+      "games": 50,
+      "w1_moves": 2936,
+      "ponder_emitted": 2903,
+      "ponder_emit_pct": 98.9,
+      "ponder_hits": 1701,
+      "ponder_misses_stop": 1192,
+      "max_stop_latency_ms": 22.0,
+      "crashes": 0,
+      "hangs": 0
+    },
+    "external_gauntlet_stockfish19_1core": {
+      "tc": "10+0.1",
+      "openings": "eval/books/validation.epd",
+      "vs_sf19_elo2600": {
+        "games": 40,
+        "wins": 38,
+        "draws": 0,
+        "losses": 2,
+        "score_pct": 95.0,
+        "elo_diff": 511.5
+      },
+      "vs_sf19_elo2800": {
+        "games": 40,
+        "wins": 29,
+        "draws": 5,
+        "losses": 6,
+        "score_pct": 78.75,
+        "elo_diff": 227.56,
+        "elo_err": 102.7
+      },
+      "vs_sf19_elo3000": {
+        "games": 40,
+        "wins": 21,
+        "draws": 4,
+        "losses": 15,
+        "score_pct": 57.5,
+        "elo_diff": 52.51,
+        "elo_err": 105.16
+      }
+    }
+  }
+}

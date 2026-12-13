@@ -9,7 +9,7 @@ engine:
   dir: "__ENGINE_DIR__"
   name: "nnue-chess"
   protocol: "uci"
-  ponder: false
+  ponder: __PONDER_ENABLED__
   polyglot:
     enabled: __POLYGLOT_ENABLED__  # Auto-enabled by deploy/run_bot.sh when POLYGLOT_BOOK is provided
     book:
@@ -36,12 +36,12 @@ engine:
       max_pieces: 5
       move_quality: "best"
   uci_options:
-    Hash: 256               # Bounded to fit lightweight VPS RAM safely
+    Hash: __ENGINE_HASH__
     Threads: __ENGINE_THREADS__
     EvalFile: "__EVAL_FILE__"
     SyzygyPath: "__ENGINE_SYZYGY_PATH__"
     SyzygyProbeDepth: 1
-    SyzygyProbeLimit: 5
+    SyzygyProbeLimit: __SYZYGY_PROBE_LIMIT__
   silence_stderr: false
 
 abort_time: 20

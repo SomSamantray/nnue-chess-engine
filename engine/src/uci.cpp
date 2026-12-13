@@ -171,6 +171,8 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
         } else {
             out << "info string SyzygyPath initialized with 0 tables: " << value << "\n" << std::flush;
         }
+    } else if (name == "Ponder") {
+        ponder_enabled_ = (value == "true" || value == "1");
     } else if (name == "SyzygyProbeDepth" && parse_i64(value, ival)) {
         searcher_.params().syzygy_probe_depth = static_cast<int>(std::clamp<int64_t>(ival, 1, 100));
     } else if (name == "SyzygyProbeLimit" && parse_i64(value, ival)) {
@@ -216,6 +218,8 @@ void UCIEngine::cmd_go(const std::vector<std::string>& tokens, std::ostream& out
             ++i;
         } else if (tok == "infinite") {
             limits.infinite = true;
+        } else if (tok == "ponder") {
+            limits.ponder = true;
         }
     }
 
@@ -227,17 +231,23 @@ void UCIEngine::cmd_go(const std::vector<std::string>& tokens, std::ostream& out
         limits.inc_ms = binc;
     }
 
-    if (!limits.infinite && !limits.has_clock && limits.move_time_ms == 0 &&
+    if (!limits.infinite && !limits.ponder && !limits.has_clock && limits.move_time_ms == 0 &&
         limits.max_nodes == 0 && limits.max_depth == MAX_PLY - 1) {
         limits.max_depth = 8;
     }
 
-    // Run single-threaded search on a dedicated worker thread so `stop`/`quit`/`isready` stay responsive.
+    // Initialize stop/ponder flags synchronously BEFORE launching search_thread_ so an immediate
+    // `stop` or `ponderhit` on the next stdin line can never race ahead of thread startup.
+    searcher_.prepare_go(limits.ponder);
     Position search_pos = pos_;
     search_thread_ = std::thread([this, search_pos = std::move(search_pos), limits, &out]() mutable {
-        SearchResult res = searcher_.search(search_pos, net_, limits, true, &out, &out_mtx_);
+        SearchResult res = searcher_.search(search_pos, net_, limits, true, &out, &out_mtx_, true);
         std::lock_guard<std::mutex> lock(out_mtx_);
-        out << "bestmove " << move_to_uci(res.best_move) << "\n" << std::flush;
+        out << "bestmove " << move_to_uci(res.best_move);
+        if (res.ponder_move != MOVE_NONE) {
+            out << " ponder " << move_to_uci(res.ponder_move);
+        }
+        out << "\n" << std::flush;
     });
 }
 
@@ -248,6 +258,8 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
     const std::string& cmd = tokens[0];
     if (cmd == "stop") {
         searcher_.request_stop();
+    } else if (cmd == "ponderhit") {
+        searcher_.ponderhit();
     } else if (cmd == "isready") {
         std::lock_guard<std::mutex> lock(out_mtx_);
         out << "readyok\n" << std::flush;
@@ -257,6 +269,7 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "id author SomSamantray\n"
             << "option name Hash type spin default 64 min 1 max " << TranspositionTable::MAX_HASH_MB << "\n"
             << "option name Threads type spin default 1 min 1 max 64\n"
+            << "option name Ponder type check default false\n"
             << "option name EvalFile type string default <empty>\n"
             << "option name SyzygyPath type string default <empty>\n"
             << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"

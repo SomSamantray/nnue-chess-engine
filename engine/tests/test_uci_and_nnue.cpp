@@ -754,5 +754,104 @@ int main() {
         }
     }
 
+    // 11. 4-Way Cache-Line TT cluster (collision coexistence, raw_eval, tt_pv) & Position::major_hash parity
+    {
+        TranspositionTable tt(1);
+        // 4 distinct hashes sharing the exact same cluster index (low 14 bits identical)
+        const uint64_t h0 = 0x1000000000000042ULL;
+        const uint64_t h1 = 0x2000000000000042ULL;
+        const uint64_t h2 = 0x3000000000000042ULL;
+        const uint64_t h3 = 0x4000000000000042ULL;
+        tt.store(h0, make_move(make_square(4, 1), make_square(4, 3), FLAG_DOUBLE_PUSH), 45, 8, BOUND_EXACT, 32, true);
+        tt.store(h1, make_move(make_square(3, 1), make_square(3, 3), FLAG_DOUBLE_PUSH), -12, 6, BOUND_LOWER, -25, false);
+        tt.store(h2, make_move(make_square(6, 0), make_square(5, 2), FLAG_QUIET), 18, 5, BOUND_UPPER, 14, true);
+        tt.store(h3, make_move(make_square(2, 1), make_square(2, 3), FLAG_DOUBLE_PUSH), 5, 4, BOUND_EXACT, 0, false);
+
+        TTEntry e0, e1, e2, e3;
+        if (!tt.probe(h0, e0) || !tt.probe(h1, e1) || !tt.probe(h2, e2) || !tt.probe(h3, e3)) {
+            std::cerr << "FAIL: 4-way TT cluster did not retain all 4 same-bucket keys\n";
+            return 1;
+        }
+        if (e0.raw_eval != 32 || !e0.tt_pv || e1.raw_eval != -25 || e1.tt_pv ||
+            e2.raw_eval != 14 || !e2.tt_pv || e3.raw_eval != 0 || e3.tt_pv) {
+            std::cerr << "FAIL: 4-way TT raw_eval / tt_pv roundtrip mismatch\n";
+            return 1;
+        }
+
+        Position pos;
+        uint64_t rng_state = 20261213ULL;
+        for (int step = 0; step < 300; ++step) {
+            if (pos.major_hash() != pos.compute_major_hash_from_scratch()) {
+                std::cerr << "FAIL: major_hash drift at step " << step << "\n";
+                return 1;
+            }
+            Move moves[MAX_MOVES];
+            int n = generate_legal(pos, moves, false);
+            if (n == 0) {
+                pos.set_fen(Position::STARTPOS_FEN);
+                continue;
+            }
+            rng_state = rng_state * 6364136223846793005ULL + 1442695040888963407ULL;
+            pos.make_move(moves[(rng_state >> 33) % static_cast<uint64_t>(n)]);
+        }
+        std::cout << "PASS: 4-way TT cluster (raw_eval + tt_pv) & 300-step major_hash parity\n";
+    }
+
+    // 12. UCI Ponder support (`Ponder` option, `bestmove ... ponder ...`, `go ponder` -> `ponderhit` / `stop`, Threads=4)
+    {
+        UCIEngine uci;
+        std::ostringstream out;
+        uci.process_command("uci", out);
+        if (out.str().find("option name Ponder type check default false") == std::string::npos) {
+            std::cerr << "FAIL: Ponder UCI option missing\n";
+            return 1;
+        }
+        uci.process_command("setoption name Hash value 8", out);
+        uci.process_command("setoption name Threads value 4", out);
+        uci.process_command("setoption name Ponder value true", out);
+
+        // (a) Normal search emits legal `bestmove <m> ponder <p>`
+        out.str("");
+        uci.process_command("position startpos", out);
+        uci.process_command("go depth 6", out);
+        uci.wait_for_search();
+        if (out.str().find("bestmove ") == std::string::npos ||
+            out.str().find(" ponder ") == std::string::npos) {
+            std::cerr << "FAIL: depth-6 search did not emit ponder move: " << out.str() << "\n";
+            return 1;
+        }
+
+        // (b) `go ponder` -> `ponderhit` transitions seamlessly to timed search
+        out.str("");
+        uci.process_command("position startpos moves e2e4 e7e5", out);
+        uci.process_command("go ponder wtime 3000 btime 3000 winc 50 binc 50", out);
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        uci.process_command("ponderhit", out);
+        uci.wait_for_search();
+        if (out.str().find("bestmove ") == std::string::npos ||
+            out.str().find("bestmove 0000") != std::string::npos) {
+            std::cerr << "FAIL: go ponder -> ponderhit failed: " << out.str() << "\n";
+            return 1;
+        }
+
+        // (c) `go ponder` -> `stop` terminates cleanly and quickly (ponder miss)
+        out.str("");
+        uci.process_command("position startpos moves d2d4 d7d5", out);
+        uci.process_command("go ponder wtime 60000 btime 60000", out);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        auto t0 = std::chrono::steady_clock::now();
+        uci.process_command("stop", out);
+        uci.wait_for_search();
+        auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - t0)
+                           .count();
+        if (out.str().find("bestmove ") == std::string::npos || stop_ms > 500) {
+            std::cerr << "FAIL: go ponder -> stop took " << stop_ms << "ms: " << out.str() << "\n";
+            return 1;
+        }
+        std::cout << "PASS: UCI Ponder (`bestmove ... ponder ...`, `ponderhit`, `stop` in " << stop_ms
+                  << " ms, Threads=4)\n";
+    }
+
     return 0;
 }

@@ -39,6 +39,7 @@ private:
     Searcher searcher_;
     std::thread search_thread_;
     std::mutex out_mtx_;
+    bool ponder_enabled_ = false;
     bool quit_ = false;
 };
 

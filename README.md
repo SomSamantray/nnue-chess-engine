@@ -1,12 +1,12 @@
 # NNUE-Chess
 
-An original, from-scratch **C++20 NNUE + Alpha-Beta UCI Chess Engine** (`v18`: ARM64/x86_64 PGO + LTO build, vendored MIT Fathom **native in-search 5-piece Syzygy probing**, path-bounded **Double & Negative Singular Extensions + CutNode LMR**, staged `MovePicker`, 5-table correction history, dynamic time management, lockless XOR-verified atomic TT up to `4 GB` `Hash`, Lazy SMP `Threads`, and `NNUEV1`–`NNUEV4` evaluators including deep `1024 → 16 → 32 → 1 + skip` NEON `SDOT`), **`jw1912/bullet` CUDA & PyTorch NNUE training pipelines**, **local `fastchess` SPRT + multi-core SPSA tuning harness**, and **hardened Lichess Bot deployment**.
+An original, from-scratch **C++20 NNUE + Alpha-Beta UCI Chess Engine** (`v100` Wave 1: 64-byte **4-way lockless atomic TT with `raw_eval` caching, `tt_pv`, prefetch & Linux `MADV_HUGEPAGE`** up to `4 GB` `Hash`, **full UCI `Ponder` with triangular PV**, 7-table correction history, 4-ply continuation history, 1024-unit fractional-ply LMR with `tt_pv`/`tt_capture`/deeper re-search & guarded hindsight un-reduction, vendored MIT Fathom **native in-search 5- & 6-piece Syzygy probing** with dedicated `depth >= 6` 6-piece interior floor, Lazy SMP `Threads`, and `NNUEV1`–`NNUEV4` evaluators), **`jw1912/bullet` CUDA & PyTorch NNUE training pipelines**, **local `fastchess` SPRT + multi-core SPSA tuning harness**, and **hardened Lichess Bot deployment**.
 
 ## Architecture Overview
 
 | Component | Path | Design |
 |---|---|---|
-| **Chess Engine (`v5`–`v18`)** | `engine/` | Standalone C++20 bitboard engine: magic bitboards, split capture/quiet movegen + heap-buffered lazy staged `MovePicker`, PVS, aspiration windows, 16-byte lockless XOR-verified atomic TT (`Hash` 1–4096 MB), Lazy SMP `SearchWorker` pool (`Threads` 1–64, TSan-verified), SEE + X-ray pruning, 5-table Correction History, 1-ply/2-ply Continuation + Capture History, NMP, RFP, Razoring, ProbCut, **Double (`+2`) & Negative (`-1`) Singular Extensions + Multi-Cut + CutNode LMR**, LMP, Futility, IIR, **native in-search 5-piece Syzygy probing (`Fathom`, `TB_WIN_IN_MAX_PLY` safe)**, deterministic `bench [depth]`, deterministic `make pgo` LTO+PGO build, hardened UCI |
+| **Chess Engine (`v5`–`v100`)** | `engine/` | Standalone C++20 bitboard engine: magic bitboards, split capture/quiet movegen + heap-buffered lazy staged `MovePicker`, PVS, aspiration windows, **64-byte 4-way lockless XOR-verified atomic TT (`Hash` 1–4096 MB, `raw_eval` + `tt_pv` + prefetch + Linux `MADV_HUGEPAGE`)**, Lazy SMP `SearchWorker` pool (`Threads` 1–64, TSan-verified), **full UCI `Ponder` (`go ponder`, `ponderhit`, race-free `prepare_go`, triangular PV)**, SEE + X-ray pruning, **7-table Correction History** (+ major-piece & 2-ply cont), **1/2/4-ply Continuation + Capture History**, NMP, RFP (`tt_pv`-aware), Razoring, ProbCut, Double (`+2`) & Negative (`-1`) Singular Extensions + Multi-Cut, **fractional-ply LMR (`tt_pv`, `tt_capture`, CutNode, deeper re-search) + guarded hindsight un-reduction**, LMP, Futility, IIR, **native in-search 5/6-piece Syzygy probing (`Fathom`, `depth >= 6` floor for 6-piece disk tables)**, deterministic `bench [depth]`, `make pgo` LTO+PGO build |
 | **NNUE Evaluator (`V1`–`V4`)** | `engine/src/nnue.{hpp,cpp}` | Backwards-compatible `NNUEV1` (`(768 → 512)×2 → 1`, `771 KB`), `NNUEV2` (`(768×8 → 1024)×2 → 8`, `12.0 MiB`), **`NNUEV3` (`(768×16 King Buckets → 1024)×2 → Pairwise CReLU → 8 Output Buckets`, `24.0 MiB`, live production default)**, and **`NNUEV4` (`(768×16 → 1024)×2 → 16 → 32 → 1 + L1 skip`, `24.1 MiB`, branchless NEON NNZ LUT + 2× unrolled ARM64 `SDOT` + `0`-cp scalar fallback)**, per-thread Finny accumulator cache tables, fused SIMD `sub+add` & `sub+sub+add`, strict header + IEEE CRC32 validation |
 | **`jw1912/bullet` CUDA Trainers** | `train/bullet/`, `train/export_bullet_v{3,4}.py` | Rust/CUDA `NNUEV3` & deep `NNUEV4` trainers (`binpack_to_bullet.rs` + Hybrid `Lc0 test80-2024` + `S2` corpus builder), cosine LR decay, WDL annealing, resumable checkpoints, and bit-exact `0`-cp Python-to-C++ verification |
 | **WDL Shard & PyTorch Pipeline** | `data/`, `train/`, `notebooks/` | Compact 32-byte `.wbin` binary format, Bullet `.data` converters, SHA-256 verified shard fetcher, and original PyTorch/CUDA `EmbeddingBag` trainer for `NNUEV1`/`NNUEV2` |
@@ -14,6 +14,21 @@ An original, from-scratch **C++20 NNUE + Alpha-Beta UCI Chess Engine** (`v18`: A
 | **Lichess Bot Deployment (`v4`)** | `deploy/` | Hardened `lichess-bot` config template with Polyglot GM book (`POLYGLOT_BOOK`), local 3-4-5-piece Syzygy tables (`SYZYGY_PATH`), 7-piece Lichess online EGTB (`ONLINE_EGTB_ENABLED`), `0600` runtime env-token launcher, and multi-stage Dockerfile |
 
 ## Trained Weights & Benchmarks
+
+### `v100` Wave 1 (4-Way `MADV_HUGEPAGE` TT + UCI Ponder + 7-Table Corrhist + Fractional LMR + 6-Piece Syzygy)
+
+- **Head-to-Head vs `v18` (`best_v3.nnue`, 1-core non-ponder):**
+  - `3+0.03` STC (240 games): **`+21.74 ± 38.28 Elo`** (`105W–45D–90L`, `53.1%`, `0` crashes/forfeits).
+  - `30+0.3` LTC (100 games): **`+6.95 ± 44.35 Elo`** (`30W–42D–28L`, `51.0%`, `0` crashes/forfeits).
+- **External Elo-Calibrated Gauntlet vs Stockfish 19 (`10+0.1`, 1-core, `validation.epd`, 120 games):**
+  - vs `SF19 (UCI_Elo=2600)`: **`38W–0D–2L` (`95.0%`, `+511.5 Elo`)**
+  - vs `SF19 (UCI_Elo=2800)`: **`29W–5D–6L` (`78.8%`, `+227.6 ± 102.7 Elo`)**
+  - vs `SF19 (UCI_Elo=3000)`: **`21W–4D–15L` (`57.5%`, `+52.5 ± 105.2 Elo`, ~3052 Elo 1-core)**
+- **50-Game `Threads=2` UCI Ponder Stress Test:** `50/50` games (`67.8s`, `0` crashes/hangs/TSan races), `2,903/2,936` ponder moves emitted (`98.9%`), **`1,701` live `ponderhit` transitions (`58.8%` hit rate)**, max `stop` latency `22.0 ms`.
+- **Oracle ARM64 2-Core / 12 GB VPS Production Performance (`Threads=2`, `Hash=4096`, `Ponder=true`, `komodo.bin` GM book, RAM-warmed 5-piece + 195 promotion-closed 6-piece `.rtbw` Syzygy):**
+  - 2-core `Hash=4096` `startpos`: reaches `depth 17` in **`1.64s` at `1.47–1.54M nps`** (`22%` faster than `v18`'s `2.1s`).
+  - Cold-cache 6-piece Syzygy (`KRPPvKRP` → 6-piece WDL, depth 14): **`294` TB hits in `29 ms` at `1.13M nps`**.
+  - Full structured results are recorded in [`weights/benchmarks_v100_wave1.json`](weights/benchmarks_v100_wave1.json).
 
 ### `v18` Super-GM Upgrade (PGO + In-Search Syzygy + U6 Search + Deep `NNUEV4`)
 
