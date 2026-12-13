@@ -30,6 +30,8 @@ struct SearchParams {
     int probcut_margin = 200;  // ProbCut beta margin
     int lmp_base = 3;          // Late Move Pruning base move count
     int corrhist_weight = 128; // Multi-table correction history scale (128 = 1.0x)
+    int syzygy_probe_depth = 1; // Minimum depth for interior Syzygy WDL probing
+    int syzygy_probe_limit = 5; // Maximum piece count for Syzygy probing
 };
 
 struct SearchLimits {
@@ -48,6 +50,7 @@ struct SearchResult {
     int score = 0;
     int depth = 0;
     uint64_t nodes = 0;
+    uint64_t tb_hits = 0;
     int64_t elapsed_ms = 0;
 };
 
@@ -84,6 +87,8 @@ struct SearchWorker {
 
     uint64_t local_nodes = 0;
     std::atomic<uint64_t> nodes{0};
+    uint64_t local_tb_hits = 0;
+    std::atomic<uint64_t> tb_hits{0};
     bool time_up = false;
 };
 
@@ -122,6 +127,7 @@ private:
     void update_corrhist(SearchWorker& w, const Position& pos, int diff, int depth, int ply);
     void check_limits(SearchWorker& w);
     uint64_t total_nodes() const;
+    uint64_t total_tb_hits() const;
     void helper_loop(SearchWorker& w, Position pos, const NNUENetwork& net, int max_d);
     void init_lmr_table();
 
@@ -132,6 +138,7 @@ private:
     std::array<std::array<int, MAX_MOVES>, MAX_PLY> lmr_table_{};
 
     std::atomic<bool> stop_flag_{false};
+    int tb_max_pieces_ = 0;
     uint64_t max_nodes_ = 0;
     std::chrono::steady_clock::time_point start_time_{};
     int64_t soft_limit_ms_ = 0;

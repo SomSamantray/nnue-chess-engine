@@ -39,6 +39,9 @@ engine:
     Hash: 256               # Bounded to fit lightweight VPS RAM safely
     Threads: __ENGINE_THREADS__
     EvalFile: "__EVAL_FILE__"
+    SyzygyPath: "__ENGINE_SYZYGY_PATH__"
+    SyzygyProbeDepth: 1
+    SyzygyProbeLimit: 5
   silence_stderr: false
 
 abort_time: 20
