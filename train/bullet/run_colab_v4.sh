@@ -47,9 +47,11 @@ if [ "$MODE" = "prep" ] || [ ! -s "$HYBRID_DATA" ]; then
   S2_MAX_POS="${S2_MAX_POS:-1340000000}"    # ~42.9 GB (65% of 2.06B unique)
 
   if [ ! -s "$LC0_DATA" ]; then
-    echo "Downloading & decompressing Lc0 test80-2024 binpack..."
-    curl -fSL "$HF_LC0_URL" -o "$SHARD_DIR/lc0_test80.binpack.zst"
-    zstd -d --rm "$SHARD_DIR/lc0_test80.binpack.zst" -o "$SHARD_DIR/lc0_test80.binpack"
+    if [ ! -s "$SHARD_DIR/lc0_test80.binpack" ]; then
+      echo "Downloading & decompressing Lc0 test80-2024 binpack..."
+      curl -fSL "$HF_LC0_URL" -o "$SHARD_DIR/lc0_test80.binpack.zst"
+      zstd -d --rm "$SHARD_DIR/lc0_test80.binpack.zst" -o "$SHARD_DIR/lc0_test80.binpack"
+    fi
     df -h /content
     echo "Converting Lc0 test80 binpack -> bulletformat (cap=$LC0_MAX_POS)..."
     cd "$BULLET_DIR"

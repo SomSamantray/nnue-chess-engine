@@ -8,7 +8,10 @@ use std::{
 };
 
 use bullet_lib::{
-    game::formats::bulletformat::{BulletFormat, ChessBoard},
+    game::formats::{
+        bulletformat::{BulletFormat, ChessBoard},
+        sfbinpack::chess::piece::Piece,
+    },
     value::loader::{
         SfBinpackLoader,
         sfbinpack::{MoveType, TrainingDataEntry},
@@ -30,7 +33,7 @@ fn keep_entry(entry: &TrainingDataEntry) -> bool {
     if mv.mtype() == MoveType::Promotion || mv.mtype() == MoveType::EnPassant {
         return false;
     }
-    if entry.pos.piece_at(mv.to()).is_some() {
+    if entry.pos.piece_at(mv.to()) != Piece::none() {
         return false;
     }
     true
