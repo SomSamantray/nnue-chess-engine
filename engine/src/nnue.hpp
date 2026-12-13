@@ -209,6 +209,39 @@ struct alignas(64) NNUEStackEntry {
     bool computed = false;
 };
 
+static constexpr int NNUE_SMALL_MAX_HIDDEN = 128;
+
+struct alignas(64) SmallAccEntry {
+    std::array<int16_t, NNUE_SMALL_MAX_HIDDEN> white{};
+    std::array<int16_t, NNUE_SMALL_MAX_HIDDEN> black{};
+    int white_bucket = 0;
+    int black_bucket = 0;
+    bool white_mirror = false;
+    bool black_mirror = false;
+    bool computed = false;
+};
+
+struct alignas(64) SmallFinnyEntry {
+    std::array<int16_t, NNUE_SMALL_MAX_HIDDEN> acc{};
+    std::array<Bitboard, 6> by_type{};
+    std::array<Bitboard, 2> by_color{};
+    bool initialized = false;
+};
+
+struct SmallAccCache {
+    std::vector<SmallAccEntry> entries;
+    std::vector<SmallFinnyEntry> finny;
+
+    SmallAccEntry& at(size_t idx) { return entries[idx]; }
+    SmallFinnyEntry& finny_slot(int perspective, int bucket, bool mirror) {
+        size_t idx = (static_cast<size_t>(perspective) * static_cast<size_t>(NNUE_MAX_KING_BUCKETS) +
+                      static_cast<size_t>(bucket)) *
+                         2ULL +
+                     static_cast<size_t>(mirror ? 1 : 0);
+        return finny[idx];
+    }
+};
+
 class NNUENetwork {
 public:
     NNUENetwork() = default;
@@ -239,11 +272,16 @@ public:
                              int king_bucket, bool h_mirror) const;
     void refresh_perspective_finny(const Position& pos, Color perspective, int16_t* acc_out,
                                    FinnyEntry& finny, int king_bucket, bool h_mirror) const;
+    void refresh_perspective_finny_raw(const Position& pos, Color perspective, int16_t* acc_out,
+                                       int16_t* finny_acc, std::array<Bitboard, 6>& finny_by_type,
+                                       std::array<Bitboard, 2>& finny_by_color, bool& finny_init,
+                                       int king_bucket, bool h_mirror) const;
     void apply_dirty_perspective(const int16_t* prev, int16_t* next, Color perspective,
                                  const DirtyList& dirty, int king_bucket, bool h_mirror) const;
     void update_accumulator(const NNUEAccumulator& prev, NNUEAccumulator& next,
                             const Position& pos, const DirtyList& dirty) const;
     int evaluate_accumulator(const NNUEAccumulator& acc, Color stm) const;
+    int evaluate_v3_raw(const int16_t* white, const int16_t* black, int piece_count, Color stm) const;
     int evaluate_v4_scalar_reference(const NNUEAccumulator& acc, Color stm) const;
     void measure_v4_nnz_stats(const Position& pos, int& nnz_chunks, int& total_chunks) const;
     int evaluate_position(const Position& pos) const;
@@ -298,8 +336,11 @@ private:
         return finny_[idx];
     }
 
+    void materialize_small(const NNUENetwork& small_net, const Position& pos);
+
     std::vector<NNUEStackEntry> stack_;
     std::vector<FinnyEntry> finny_;
+    std::unique_ptr<SmallAccCache> small_cache_;
     std::unique_ptr<NNUEStack> small_stack_;
     size_t top_idx_ = 0;
 };
