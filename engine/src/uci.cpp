@@ -227,7 +227,7 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
             }
         }
     } else if (name == "DualNetThreshold" && parse_i64(value, ival)) {
-        net_.set_dual_threshold(static_cast<int>(std::clamp<int64_t>(ival, 0, 2000)));
+        net_.set_dual_threshold(static_cast<int>(std::clamp<int64_t>(ival, 0, 4000)));
     } else if (name == "Ponder") {
         ponder_enabled_ = (value == "true" || value == "1");
     } else if (name == "SyzygyProbeDepth" && parse_i64(value, ival)) {
@@ -337,7 +337,7 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "option name Ponder type check default false\n"
             << "option name EvalFile type string default <empty>\n"
             << "option name EvalFileSmall type string default <empty>\n"
-            << "option name DualNetThreshold type spin default " << NNUE_DEFAULT_DUAL_THRESHOLD << " min 0 max 2000\n"
+            << "option name DualNetThreshold type spin default " << NNUE_DEFAULT_DUAL_THRESHOLD << " min 0 max 4000\n"
             << "option name SyzygyPath type string default <empty>\n"
             << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
             << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n";
@@ -443,11 +443,8 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
                 net_.measure_v4_nnz_stats(bp, nnz, tot);
                 sum_nnz += nnz;
                 sum_tot += tot;
-                if (net_.has_small()) {
-                    int se = net_.small().evaluate_position(bp);
-                    if (std::abs(se) >= net_.dual_threshold()) {
-                        ++small_routed;
-                    }
+                if (net_.has_small() && nnue_simple_material_diff(bp) >= net_.dual_threshold()) {
+                    ++small_routed;
                 }
             }
             double pct = sum_tot > 0 ? (100.0 * static_cast<double>(sum_nnz) / static_cast<double>(sum_tot)) : 0.0;

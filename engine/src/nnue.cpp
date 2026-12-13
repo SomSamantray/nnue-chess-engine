@@ -1320,11 +1320,8 @@ int NNUENetwork::evaluate_accumulator(const NNUEAccumulator& acc, Color stm) con
 }
 
 int NNUENetwork::evaluate_position(const Position& pos) const {
-    if (has_small()) {
-        int se = small_net_->evaluate_position(pos);
-        if (std::abs(se) >= dual_threshold_) {
-            return se;
-        }
+    if (has_small() && nnue_simple_material_diff(pos) >= dual_threshold_) {
+        return small_net_->evaluate_position(pos);
     }
     NNUEAccumulator acc;
     refresh_accumulator(pos, acc);
@@ -1621,21 +1618,16 @@ void NNUEStack::materialize(const NNUENetwork& net, const Position& pos) {
 }
 
 int NNUEStack::evaluate(const NNUENetwork& net, const Position& pos) {
-    if (net.has_small()) {
+    if (net.has_small() && nnue_simple_material_diff(pos) >= net.dual_threshold()) {
         if (small_cache_) {
             const auto& snet = net.small();
             materialize_small(snet, pos);
             const auto& se_entry = small_cache_->entries[top_idx_];
-            int se = snet.evaluate_v3_raw(se_entry.white.data(), se_entry.black.data(),
-                                          stack_[top_idx_].piece_count, pos.side_to_move());
-            if (std::abs(se) >= net.dual_threshold()) {
-                return se;
-            }
-        } else if (small_stack_) {
-            int se = small_stack_->evaluate(net.small(), pos);
-            if (std::abs(se) >= net.dual_threshold()) {
-                return se;
-            }
+            return snet.evaluate_v3_raw(se_entry.white.data(), se_entry.black.data(),
+                                        stack_[top_idx_].piece_count, pos.side_to_move());
+        }
+        if (small_stack_) {
+            return small_stack_->evaluate(net.small(), pos);
         }
     }
     materialize(net, pos);

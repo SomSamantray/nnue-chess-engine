@@ -82,7 +82,17 @@ constexpr int NNUE_V3_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_V4_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_V5_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_MAX_HIDDEN_SIZE = 1536;
-constexpr int NNUE_DEFAULT_DUAL_THRESHOLD = 220;
+constexpr int NNUE_DEFAULT_DUAL_THRESHOLD = 550;  // Stockfish-style |material_diff| cp gate (~Rook+)
+
+inline int nnue_simple_material_diff(const Position& pos) {
+    static constexpr int MAT_VAL[5] = {100, 320, 330, 500, 900};
+    int diff = 0;
+    for (int pt = 0; pt < 5; ++pt) {
+        PieceType p = static_cast<PieceType>(pt);
+        diff += (popcount(pos.pieces(WHITE, p)) - popcount(pos.pieces(BLACK, p))) * MAT_VAL[pt];
+    }
+    return diff >= 0 ? diff : -diff;
+}
 constexpr int NNUE_QA = 255;
 constexpr int NNUE_QB = 64;
 constexpr int NNUE_V4_Q1 = 64;
@@ -256,7 +266,7 @@ public:
     bool has_small() const { return small_net_ && small_net_->is_loaded(); }
     const NNUENetwork& small() const { return *small_net_; }
     int dual_threshold() const { return dual_threshold_; }
-    void set_dual_threshold(int cp) { dual_threshold_ = std::clamp(cp, 0, 2000); }
+    void set_dual_threshold(int cp) { dual_threshold_ = std::clamp(cp, 0, 4000); }
 
     bool is_loaded() const { return loaded_; }
     uint32_t version() const { return version_; }

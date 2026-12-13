@@ -981,7 +981,7 @@ int main() {
             std::cerr << "FAIL: valid Small NNUEV3 (H=128) rejected: " << verr << "\n";
             return 1;
         }
-        dual_net.set_dual_threshold(15);  // Low threshold so both Small and Big paths fire frequently!
+        dual_net.set_dual_threshold(200);  // Low material threshold so both Small and Big paths fire frequently!
         NNUEStack dual_stack;
         Position pos;
         pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
@@ -999,8 +999,7 @@ int main() {
                           << ": inc=" << inc << " fresh=" << fresh << "\n";
                 return 1;
             }
-            int se = dual_net.small().evaluate_position(pos);
-            if (std::abs(se) >= dual_net.dual_threshold()) ++small_hits;
+            if (nnue_simple_material_diff(pos) >= dual_net.dual_threshold()) ++small_hits;
             else ++big_hits;
 
             Move moves[MAX_MOVES];
