@@ -1,4 +1,5 @@
 #include "uci.hpp"
+#include "datagen.hpp"
 #include "eval.hpp"
 #include "movegen.hpp"
 #include "syzygy.hpp"
@@ -463,6 +464,40 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             }
             out << "\n" << std::flush;
         }
+    } else if (cmd == "datagen") {
+        stop_and_join();
+        DatagenConfig dcfg;
+        int64_t ival = 0;
+        for (size_t i = 1; i + 1 < tokens.size(); ++i) {
+            if (tokens[i] == "positions" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.target_positions = static_cast<uint64_t>(std::max<int64_t>(1, ival));
+                ++i;
+            } else if (tokens[i] == "games" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.max_games = static_cast<uint64_t>(std::max<int64_t>(0, ival));
+                ++i;
+            } else if (tokens[i] == "threads" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.threads = static_cast<int>(std::clamp<int64_t>(ival, 1, 64));
+                ++i;
+            } else if (tokens[i] == "nodes" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.nodes_per_move = static_cast<uint64_t>(std::max<int64_t>(200, ival));
+                ++i;
+            } else if (tokens[i] == "hash" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.hash_mb = static_cast<int>(std::clamp<int64_t>(ival, 1, 256));
+                ++i;
+            } else if (tokens[i] == "seed" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.seed = static_cast<uint64_t>(ival);
+                ++i;
+            } else if (tokens[i] == "out") {
+                dcfg.out_path = tokens[i + 1];
+                ++i;
+            }
+        }
+        auto sum = run_selfplay_datagen(net_, dcfg, out);
+        std::lock_guard<std::mutex> lock(out_mtx_);
+        out << "datagen done games " << sum.games
+            << " positions " << sum.positions
+            << " W/D/B " << sum.white_wins << "/" << sum.draws << "/" << sum.black_wins
+            << " sec " << sum.elapsed_sec << "\n" << std::flush;
     } else if (cmd == "quit") {
         stop_and_join();
         quit_ = true;
