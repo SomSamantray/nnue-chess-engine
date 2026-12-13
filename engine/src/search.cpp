@@ -480,7 +480,7 @@ int Searcher::qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, in
 }
 
 int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, int depth, int ply,
-                        int alpha, int beta, bool allow_null) {
+                        int alpha, int beta, bool allow_null, bool cut_node) {
     if ((w.local_nodes & 1023ULL) == 0) check_limits(w);
     if (w.time_up) return 0;
 
@@ -488,6 +488,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
     bool is_pv = (beta - alpha) > 1;
     bool in_chk = pos.in_check();
     Move excluded = w.ss[ply].excluded_move;
+    w.ss[ply].double_extensions = (ply > 0) ? w.ss[ply - 1].double_extensions : 0;
 
     if (!is_root) {
         if (pos.is_repetition(ply) || pos.is_insufficient_material()) return 0;
@@ -613,7 +614,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
                 w.ss[ply].move = MOVE_NONE;
                 w.ss[ply].moved_piece = NO_PIECE;
                 pos.make_null_move();
-                int score = -alphabeta(w, pos, net, depth - 1 - R, ply + 1, -beta, -beta + 1, false);
+                int score = -alphabeta(w, pos, net, depth - 1 - R, ply + 1, -beta, -beta + 1, false, !cut_node);
                 pos.unmake_null_move();
                 if (w.time_up) return 0;
                 if (score >= beta) {
@@ -650,7 +651,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
 
                         int pc_score = -qsearch(w, pos, net, ply + 1, -pc_beta, -pc_beta + 1);
                         if (!w.time_up && pc_score >= pc_beta) {
-                            pc_score = -alphabeta(w, pos, net, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, true);
+                            pc_score = -alphabeta(w, pos, net, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, true, !cut_node);
                         }
 
                         if (net.is_loaded()) w.nnue_stack.pop();
@@ -738,7 +739,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
             }
         }
 
-        // Singular Extensions + Multi-Cut on TT move
+        // Singular Extensions (Single, Path-Bounded Double, Negative) + Multi-Cut on TT move
         int extension = 0;
         if (!is_root && depth >= 8 && m == tt_move && excluded == MOVE_NONE &&
             tt_hit && tte.depth >= depth - 3 &&
@@ -748,15 +749,22 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
             int s_depth = (depth - 1) / 2;
 
             w.ss[ply].excluded_move = tt_move;
-            int s_score = alphabeta(w, pos, net, s_depth, ply, s_beta - 1, s_beta, true);
+            int s_score = alphabeta(w, pos, net, s_depth, ply, s_beta - 1, s_beta, true, cut_node);
             w.ss[ply].excluded_move = MOVE_NONE;
             if (w.time_up) return 0;
 
             if (s_score < s_beta) {
                 extension = 1;
+                if (!is_pv && s_score < s_beta - 20 && w.ss[ply].double_extensions <= 6) {
+                    extension = 2;
+                    ++w.ss[ply].double_extensions;
+                }
             } else if (s_beta >= beta) {
                 // Multi-Cut: alternative moves already beat beta
                 return s_beta;
+            } else if (tt_score >= beta) {
+                // Negative Extension: TT move is not singular and TT already indicates fail-high
+                extension = -1;
             }
         }
 
@@ -786,12 +794,12 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
         w.ss[ply].moved_piece = moved_piece;
 
         ++legal_moves;
-        int new_depth = depth - 1 + extension;
+        int new_depth = std::max(0, depth - 1 + extension);
         uint64_t nodes_before_move = w.local_nodes;
 
         int score = 0;
         if (legal_moves == 1) {
-            score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true);
+            score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true, is_pv ? false : !cut_node);
         } else {
             int reduction = 0;
             if (depth >= 3 && legal_moves >= 3 && quiet && !in_chk && !gives_check) {
@@ -800,21 +808,22 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
                 reduction = lmr_table_[d_idx][m_idx];
                 if (is_pv) reduction -= 1;
                 if (!improving) reduction += 1;
+                if (cut_node && !is_pv) reduction += 2;
                 int qh = quiet_history_score(w, us, moved_piece, m, ply);
                 reduction -= std::clamp(qh / 4096, -2, 2);
                 reduction = std::clamp(reduction, 0, std::max(0, new_depth - 1));
             }
 
-            // Reduced zero-window search
-            score = -alphabeta(w, pos, net, new_depth - reduction, ply + 1, -alpha - 1, -alpha, true);
+            // Reduced zero-window search (expecting child to be a cut node)
+            score = -alphabeta(w, pos, net, new_depth - reduction, ply + 1, -alpha - 1, -alpha, true, true);
 
             // Re-search at full depth if reduced search beat alpha
             if (score > alpha && reduction > 0) {
-                score = -alphabeta(w, pos, net, new_depth, ply + 1, -alpha - 1, -alpha, true);
+                score = -alphabeta(w, pos, net, new_depth, ply + 1, -alpha - 1, -alpha, true, !cut_node);
             }
             // Full PV re-search if zero-window beat alpha inside PV node
             if (score > alpha && score < beta) {
-                score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true);
+                score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true, false);
             }
         }
 
@@ -929,7 +938,7 @@ void Searcher::helper_loop(SearchWorker& w, Position pos, const NNUENetwork& net
 
         int score = 0;
         while (true) {
-            score = alphabeta(w, pos, net, d, 0, alpha, beta, true);
+            score = alphabeta(w, pos, net, d, 0, alpha, beta, true, false);
             if (w.time_up || stop_flag_.load(std::memory_order_relaxed)) break;
 
             if (score <= alpha) {
@@ -1088,7 +1097,7 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
 
         int score = 0;
         while (true) {
-            score = alphabeta(main_w, pos, net, d, 0, alpha, beta, true);
+            score = alphabeta(main_w, pos, net, d, 0, alpha, beta, true, false);
             if (main_w.time_up) break;
 
             if (score <= alpha) {

@@ -59,6 +59,7 @@ struct SearchStackEntry {
     Move move = MOVE_NONE;
     Piece moved_piece = NO_PIECE;
     Move excluded_move = MOVE_NONE;
+    int double_extensions = 0;
 };
 
 struct SearchWorker {
@@ -117,7 +118,7 @@ public:
 
 private:
     int alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, int depth, int ply,
-                  int alpha, int beta, bool allow_null);
+                  int alpha, int beta, bool allow_null, bool cut_node);
     int qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, int ply, int alpha, int beta);
     int score_capture(const SearchWorker& w, const Position& pos, Move m) const;
     int quiet_history_score(const SearchWorker& w, Color us, Piece moved_piece, Move m, int ply) const;
