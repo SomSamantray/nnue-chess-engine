@@ -555,12 +555,15 @@ int main() {
         UCIEngine uci;
         std::ostringstream out;
         uci.process_command("uci", out);
-        if (out.str().find("uciok") == std::string::npos) {
-            std::cerr << "FAIL: uciok missing\n";
+        if (out.str().find("uciok") == std::string::npos ||
+            out.str().find("option name Hash type spin default 64 min 1 max 4096") == std::string::npos) {
+            std::cerr << "FAIL: uciok or Hash max 4096 missing\n";
             return 1;
         }
-        uci.process_command("setoption name Hash value 99999999", out);
+        uci.process_command("setoption name Hash value notanumber", out);
+        uci.process_command("setoption name Hash value 0", out);
         uci.process_command("setoption name Hash value -50", out);
+        uci.process_command("setoption name Hash value 64", out);
         uci.process_command("setoption name EvalFile value /nonexistent/path.nnue", out);
         uci.process_command("position fen totally invalid garbage string", out);
         uci.process_command("position startpos moves e2e4 e7e5 invalidmove g1f3", out);

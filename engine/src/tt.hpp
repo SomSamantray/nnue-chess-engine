@@ -33,7 +33,7 @@ struct AtomicTTEntry {
 
 class TranspositionTable {
 public:
-    static constexpr size_t MAX_HASH_MB = 16384;
+    static constexpr size_t MAX_HASH_MB = 4096;
 
     explicit TranspositionTable(size_t mb = 64) { resize_mb(mb); }
 
