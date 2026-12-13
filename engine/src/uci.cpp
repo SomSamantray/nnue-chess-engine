@@ -1,6 +1,7 @@
 #include "uci.hpp"
 #include "eval.hpp"
 #include "movegen.hpp"
+#include "syzygy.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -118,7 +119,7 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
     int64_t ival = 0;
     if (name == "Hash") {
         if (parse_i64(value, ival)) {
-            int64_t clamped = std::clamp<int64_t>(ival, 1, 1024);
+            int64_t clamped = std::clamp<int64_t>(ival, 1, static_cast<int64_t>(TranspositionTable::MAX_HASH_MB));
             searcher_.set_hash_mb(static_cast<size_t>(clamped));
         }
     } else if (name == "Threads") {
@@ -160,6 +161,20 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
         searcher_.params().lmp_base = static_cast<int>(std::clamp<int64_t>(ival, 1, 10));
     } else if (name == "CorrHistWeight" && parse_i64(value, ival)) {
         searcher_.params().corrhist_weight = static_cast<int>(std::clamp<int64_t>(ival, 32, 256));
+    } else if (name == "SyzygyPath") {
+        bool ok = syzygy::init(value);
+        std::lock_guard<std::mutex> lock(out_mtx_);
+        if (value.empty() || value == "<empty>") {
+            out << "info string Cleared SyzygyPath\n" << std::flush;
+        } else if (ok && syzygy::max_pieces() > 0) {
+            out << "info string Loaded SyzygyPath (" << syzygy::max_pieces() << "-piece): " << value << "\n" << std::flush;
+        } else {
+            out << "info string SyzygyPath initialized with 0 tables: " << value << "\n" << std::flush;
+        }
+    } else if (name == "SyzygyProbeDepth" && parse_i64(value, ival)) {
+        searcher_.params().syzygy_probe_depth = static_cast<int>(std::clamp<int64_t>(ival, 1, 100));
+    } else if (name == "SyzygyProbeLimit" && parse_i64(value, ival)) {
+        searcher_.params().syzygy_probe_limit = static_cast<int>(std::clamp<int64_t>(ival, 0, 7));
     }
 }
 
@@ -240,9 +255,12 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
         std::lock_guard<std::mutex> lock(out_mtx_);
         out << "id name NNUE-Chess 1.0\n"
             << "id author SomSamantray\n"
-            << "option name Hash type spin default 64 min 1 max 1024\n"
+            << "option name Hash type spin default 64 min 1 max " << TranspositionTable::MAX_HASH_MB << "\n"
             << "option name Threads type spin default 1 min 1 max 64\n"
             << "option name EvalFile type string default <empty>\n"
+            << "option name SyzygyPath type string default <empty>\n"
+            << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
+            << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n"
             << "option name RFPMargin type spin default 85 min 30 max 250\n"
             << "option name NMPBaseRed type spin default 3 min 1 max 5\n"
             << "option name LMRBase type spin default 75 min 0 max 200\n"
@@ -322,6 +340,42 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
         uint64_t nps = (total_nodes * 1000ULL) / static_cast<uint64_t>(ms);
         std::lock_guard<std::mutex> lock(out_mtx_);
         out << "bench " << total_nodes << " nodes " << nps << " nps " << ms << " ms\n" << std::flush;
+    } else if (cmd == "nnuestats") {
+        stop_and_join();
+        std::lock_guard<std::mutex> lock(out_mtx_);
+        if (!net_.is_loaded() || net_.version() != NNUE_V4_VERSION) {
+            out << "nnuestats version " << (net_.is_loaded() ? net_.version() : 0) << " (NNUEV4 not loaded)\n" << std::flush;
+        } else {
+            static constexpr const char* STATS_FENS[12] = {
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+                "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+                "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+                "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+                "r2q1rk1/1b2bppp/p2p1n2/1ppPp3/4P3/2P1BN2/PPB2PPP/RN1Q1RK1 w - - 0 11",
+                "2r2rk1/1p2qppp/p1n1pn2/3p4/3P4/2NBPN2/PP2QPPP/2RR2K1 w - - 0 14",
+                "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2PBPN2/PP1N1PPP/R1BQ1RK1 w - - 0 8",
+                "6k1/5ppp/4p3/3pP3/2pP4/2P3P1/5P1P/4R1K1 w - - 0 32",
+                "r1b2rk1/pp1nqppp/2p1p3/3pP3/3P4/2NB1N2/PPP2PPP/R2Q1RK1 w - - 0 11",
+                "3r2k1/pp3ppp/2n1b3/2p1p3/4P3/2P2N2/PP1N1PPP/3R2K1 w - - 0 18",
+            };
+            int sum_nnz = 0;
+            int sum_tot = 0;
+            for (const char* fen : STATS_FENS) {
+                Position bp;
+                bp.set_fen(fen);
+                int nnz = 0, tot = 0;
+                net_.measure_v4_nnz_stats(bp, nnz, tot);
+                sum_nnz += nnz;
+                sum_tot += tot;
+            }
+            double pct = sum_tot > 0 ? (100.0 * static_cast<double>(sum_nnz) / static_cast<double>(sum_tot)) : 0.0;
+            out << "nnuestats version 4 hidden " << net_.hidden_size()
+                << " l2 " << net_.l2_size() << " l3 " << net_.l3_size()
+                << " nnz_chunks " << sum_nnz << "/" << sum_tot
+                << " density_pct " << pct << "\n" << std::flush;
+        }
     } else if (cmd == "quit") {
         stop_and_join();
         quit_ = true;

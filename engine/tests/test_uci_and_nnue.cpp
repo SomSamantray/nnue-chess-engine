@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <sstream>
@@ -131,6 +132,63 @@ std::vector<uint8_t> make_synthetic_nnue_v3_bytes(int max_out_weight = 25) {
     write_u32_le(out, NNUE_V3_OUTPUT_BUCKETS);
     write_u32_le(out, NNUE_QA);
     write_u32_le(out, NNUE_QB);
+    write_u32_le(out, NNUE_SCALE);
+    write_u32_le(out, crc);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
+std::vector<uint8_t> make_synthetic_nnue_v4_bytes(int16_t ft_bias_shift = 0, int max_l1_w = 60) {
+    constexpr size_t FT_W = static_cast<size_t>(NNUE_V4_KING_BUCKETS) * NNUE_INPUT_SIZE * NNUE_V4_HIDDEN_SIZE;
+    constexpr size_t L1_W = static_cast<size_t>(NNUE_V4_OUTPUT_BUCKETS) * NNUE_V4_HIDDEN_SIZE * NNUE_V4_L2_SIZE;
+    constexpr size_t L1_B = static_cast<size_t>(NNUE_V4_OUTPUT_BUCKETS) * NNUE_V4_L2_SIZE;
+    constexpr size_t L2_W = static_cast<size_t>(NNUE_V4_OUTPUT_BUCKETS) * NNUE_V4_L2_SIZE * NNUE_V4_L3_SIZE;
+    constexpr size_t L2_B = static_cast<size_t>(NNUE_V4_OUTPUT_BUCKETS) * NNUE_V4_L3_SIZE;
+    constexpr size_t L3_W = static_cast<size_t>(NNUE_V4_OUTPUT_BUCKETS) * NNUE_V4_L3_SIZE;
+    constexpr size_t L3_B = static_cast<size_t>(NNUE_V4_OUTPUT_BUCKETS);
+
+    std::vector<uint8_t> payload;
+    payload.reserve((FT_W + NNUE_V4_HIDDEN_SIZE) * 2 + (L1_W + L2_W + L3_W) + (L1_B + L2_B + L3_B) * 4);
+
+    uint32_t rng = 0x27182818U;
+    auto next_i16 = [&](int range) -> int16_t {
+        rng = rng * 1664525U + 1013904223U;
+        return static_cast<int16_t>((static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1))) - range);
+    };
+    auto next_i8 = [&](int range) -> uint8_t {
+        rng = rng * 1664525U + 1013904223U;
+        int v = static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1)) - range;
+        return static_cast<uint8_t>(static_cast<int8_t>(v));
+    };
+
+    for (size_t i = 0; i < FT_W; ++i) write_i16_le(payload, next_i16(35));
+    for (int i = 0; i < NNUE_V4_HIDDEN_SIZE; ++i) {
+        write_i16_le(payload, static_cast<int16_t>(next_i16(20) + ft_bias_shift));
+    }
+    for (size_t i = 0; i < L1_W; ++i) payload.push_back(next_i8(max_l1_w));
+    for (size_t i = 0; i < L1_B; ++i) write_u32_le(payload, static_cast<uint32_t>(static_cast<int32_t>(next_i16(2000))));
+    for (size_t i = 0; i < L2_W; ++i) payload.push_back(next_i8(55));
+    for (size_t i = 0; i < L2_B; ++i) write_u32_le(payload, static_cast<uint32_t>(static_cast<int32_t>(next_i16(1500))));
+    for (size_t i = 0; i < L3_W; ++i) payload.push_back(next_i8(55));
+    for (size_t i = 0; i < L3_B; ++i) write_u32_le(payload, static_cast<uint32_t>(static_cast<int32_t>(next_i16(1000))));
+
+    uint32_t crc = compute_crc32(payload.data(), payload.size());
+
+    std::vector<uint8_t> out;
+    out.reserve(sizeof(NNUEHeaderV4) + payload.size());
+    const char magic[8] = {'N', 'N', 'U', 'E', 'V', '4', '\0', '\0'};
+    out.insert(out.end(), magic, magic + 8);
+    write_u32_le(out, NNUE_V4_VERSION);
+    write_u32_le(out, NNUE_INPUT_SIZE);
+    write_u32_le(out, NNUE_V4_KING_BUCKETS);
+    write_u32_le(out, NNUE_V4_HIDDEN_SIZE);
+    write_u32_le(out, NNUE_V4_L2_SIZE);
+    write_u32_le(out, NNUE_V4_L3_SIZE);
+    write_u32_le(out, NNUE_V4_OUTPUT_BUCKETS);
+    write_u32_le(out, NNUE_QA);
+    write_u32_le(out, NNUE_V4_Q1);
+    write_u32_le(out, NNUE_V4_Q2);
+    write_u32_le(out, NNUE_V4_Q3);
     write_u32_le(out, NNUE_SCALE);
     write_u32_le(out, crc);
     out.insert(out.end(), payload.begin(), payload.end());
@@ -343,6 +401,88 @@ int main() {
     }
     std::cout << "PASS: NNUEV3 format, CRC32, Pairwise CReLU (i16+i32), and 500-step Finny table parity\n";
 
+    // 2d. NNUEV4 (Deep L1->L2->L3 + Skip + ARM64 SDOT sparse SIMD) validation, 0-cp SDOT-vs-scalar parity, & 35%-density stress
+    {
+        auto v4_bytes = make_synthetic_nnue_v4_bytes(-65, 127);  // ~30-45% 4-byte chunk non-zero density + full int8 range
+        NNUENetwork net_v4;
+        if (!net_v4.load_from_bytes(v4_bytes.data(), v4_bytes.size(), &err)) {
+            std::cerr << "FAIL: valid NNUEV4 rejected: " << err << "\n";
+            return 1;
+        }
+        if (net_v4.version() != NNUE_V4_VERSION || net_v4.hidden_size() != NNUE_V4_HIDDEN_SIZE ||
+            net_v4.l2_size() != NNUE_V4_L2_SIZE || net_v4.l3_size() != NNUE_V4_L3_SIZE ||
+            net_v4.king_buckets() != NNUE_V4_KING_BUCKETS || net_v4.output_buckets() != NNUE_V4_OUTPUT_BUCKETS) {
+            std::cerr << "FAIL: NNUEV4 metadata mismatch\n";
+            return 1;
+        }
+        // Corrupted CRC, truncated buffer, and bad L2 dimension must fail without corrupting loaded net
+        {
+            auto bad = v4_bytes;
+            bad.back() ^= 0x20U;
+            if (net_v4.load_from_bytes(bad.data(), bad.size(), &err)) {
+                std::cerr << "FAIL: corrupted NNUEV4 CRC accepted\n";
+                return 1;
+            }
+            if (net_v4.load_from_bytes(v4_bytes.data(), v4_bytes.size() - 4, &err)) {
+                std::cerr << "FAIL: truncated NNUEV4 accepted\n";
+                return 1;
+            }
+            auto bad_dim = v4_bytes;
+            bad_dim[24] = 12;  // non-multiple of 16
+            if (net_v4.load_from_bytes(bad_dim.data(), bad_dim.size(), &err)) {
+                std::cerr << "FAIL: invalid NNUEV4 L2 dim accepted\n";
+                return 1;
+            }
+            if (!net_v4.is_loaded() || net_v4.version() != NNUE_V4_VERSION) {
+                std::cerr << "FAIL: failed NNUEV4 reload corrupted active network\n";
+                return 1;
+            }
+        }
+
+        Position pos;
+        pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        int nnz_c = 0, tot_c = 0;
+        net_v4.measure_v4_nnz_stats(pos, nnz_c, tot_c);
+        if (tot_c != NNUE_V4_HIDDEN_SIZE / 4 || nnz_c <= 0 || nnz_c >= tot_c) {
+            std::cerr << "FAIL: unexpected NNUEV4 sparsity stats: " << nnz_c << "/" << tot_c << "\n";
+            return 1;
+        }
+
+        NNUEStack stack;
+        stack.reset(net_v4, pos);
+        uint32_t rng = 0x11223344U;
+        DirtyList dirty;
+        for (int step = 0; step < 500; ++step) {
+            int inc_eval = stack.evaluate(net_v4, pos);
+            NNUEAccumulator ref_acc;
+            net_v4.refresh_accumulator(pos, ref_acc);
+            int simd_eval = net_v4.evaluate_accumulator(ref_acc, pos.side_to_move());
+            int scalar_eval = net_v4.evaluate_v4_scalar_reference(ref_acc, pos.side_to_move());
+            if (inc_eval != simd_eval || simd_eval != scalar_eval) {
+                std::cerr << "FAIL: NNUEV4 mismatch at step " << step
+                          << " inc=" << inc_eval << " simd=" << simd_eval << " scalar=" << scalar_eval << "\n";
+                return 1;
+            }
+            Move legal[MAX_MOVES];
+            int n = generate_legal(pos, legal, false);
+            if (n == 0 || pos.is_draw(0)) {
+                pos.set_fen("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1");
+                stack.reset(net_v4, pos);
+                continue;
+            }
+            rng = rng * 1664525U + 1013904223U;
+            Move m = legal[rng % static_cast<uint32_t>(n)];
+            pos.make_move(m, &dirty);
+            stack.push_apply(net_v4, pos, dirty);
+            if ((step % 9) == 8) {
+                stack.pop();
+                pos.unmake_move();
+            }
+        }
+        std::cout << "PASS: NNUEV4 format, CRC32, SDOT-vs-scalar 0-cp parity, and 500-step Finny parity (nnz="
+                  << nnz_c << "/" << tot_c << ")\n";
+    }
+
     // 2c. Static Exchange Evaluation (SEE) unit checks
     {
         Position p;
@@ -415,12 +555,15 @@ int main() {
         UCIEngine uci;
         std::ostringstream out;
         uci.process_command("uci", out);
-        if (out.str().find("uciok") == std::string::npos) {
-            std::cerr << "FAIL: uciok missing\n";
+        if (out.str().find("uciok") == std::string::npos ||
+            out.str().find("option name Hash type spin default 64 min 1 max 4096") == std::string::npos) {
+            std::cerr << "FAIL: uciok or Hash max 4096 missing\n";
             return 1;
         }
-        uci.process_command("setoption name Hash value 99999999", out);
+        uci.process_command("setoption name Hash value notanumber", out);
+        uci.process_command("setoption name Hash value 0", out);
         uci.process_command("setoption name Hash value -50", out);
+        uci.process_command("setoption name Hash value 64", out);
         uci.process_command("setoption name EvalFile value /nonexistent/path.nnue", out);
         uci.process_command("position fen totally invalid garbage string", out);
         uci.process_command("position startpos moves e2e4 e7e5 invalidmove g1f3", out);
@@ -541,6 +684,74 @@ int main() {
             return 1;
         }
         std::cout << "PASS: deep-ply std::thread stack safety (ply 110 locked endgame)\n";
+    }
+
+    // 10. Native in-search Syzygy probing (UCI option checks + real-table 6p->5p, 50-move cursed-win, 3-fold & TSan)
+    {
+        UCIEngine uci;
+        std::ostringstream out;
+        uci.process_command("uci", out);
+        if (out.str().find("option name SyzygyPath ") == std::string::npos ||
+            out.str().find("option name SyzygyProbeDepth ") == std::string::npos ||
+            out.str().find("option name SyzygyProbeLimit ") == std::string::npos) {
+            std::cerr << "FAIL: Syzygy UCI options missing\n";
+            return 1;
+        }
+        out.str("");
+        uci.process_command("setoption name SyzygyPath value /nonexistent/syzygy/path", out);
+        uci.process_command("setoption name SyzygyPath value <empty>", out);
+
+        const char* tb_env = std::getenv("TEST_SYZYGY_PATH");
+        if (tb_env && tb_env[0] != '\0') {
+            out.str("");
+            uci.process_command(std::string("setoption name SyzygyPath value ") + tb_env, out);
+            if (out.str().find("Loaded SyzygyPath (") == std::string::npos) {
+                std::cerr << "FAIL: SyzygyPath failed to load real tables from " << tb_env << ": " << out.str() << "\n";
+                return 1;
+            }
+
+            // (a) 6-piece position with forced capture into winning 5-piece TB -> must record tbhits > 0
+            out.str("");
+            uci.process_command("ucinewgame", out);
+            uci.process_command("setoption name Threads value 4", out);
+            uci.process_command("position fen 8/8/8/3k4/3p4/3P4/3Q4/3K1r2 w - - 0 1", out);
+            uci.process_command("go depth 6", out);
+            uci.wait_for_search();
+            if (out.str().find("tbhits ") == std::string::npos || out.str().find("bestmove ") == std::string::npos) {
+                std::cerr << "FAIL: 6p->5p in-search Syzygy probe did not report tbhits: " << out.str() << "\n";
+                return 1;
+            }
+
+            // (b) 50-move rule cursed-win / high halfmove_clock safety: KQ vs KR at halfmove_clock=98
+            out.str("");
+            uci.process_command("ucinewgame", out);
+            uci.process_command("setoption name Threads value 1", out);
+            uci.process_command("position fen 7k/5r2/8/8/8/8/4Q3/6K1 w - - 98 80", out);
+            uci.process_command("go depth 6", out);
+            uci.wait_for_search();
+            if (out.str().find("bestmove ") == std::string::npos ||
+                out.str().find("bestmove 0000") != std::string::npos) {
+                std::cerr << "FAIL: high-halfmove Syzygy root probe failed: " << out.str() << "\n";
+                return 1;
+            }
+
+            // (c) 3-fold repetition avoidance on winning root position (KRvK repeated once)
+            out.str("");
+            uci.process_command("ucinewgame", out);
+            uci.process_command("position fen 4k3/8/8/8/8/8/4R3/4K3 w - - 0 1 moves e1d1 e8d8 d1e1 d8e8", out);
+            uci.process_command("go depth 4", out);
+            uci.wait_for_search();
+            if (out.str().find("bestmove ") == std::string::npos ||
+                out.str().find("bestmove e1d1") != std::string::npos) {
+                std::cerr << "FAIL: Syzygy root probe walked into repetition or failed: " << out.str() << "\n";
+                return 1;
+            }
+
+            uci.process_command("setoption name SyzygyPath value <empty>", out);
+            std::cout << "PASS: native Fathom Syzygy (real tables: 6p->5p tbhits, 50-move, 3-fold, Threads=4)\n";
+        } else {
+            std::cout << "PASS: native Fathom Syzygy UCI option & graceful empty-path checks\n";
+        }
     }
 
     return 0;

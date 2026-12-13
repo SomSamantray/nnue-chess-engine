@@ -55,6 +55,8 @@ void NNUENetwork::unload() {
     fast_i16_out_ = false;
     version_ = NNUE_VERSION;
     hidden_size_ = NNUE_HIDDEN_SIZE;
+    l2_size_ = 0;
+    l3_size_ = 0;
     king_buckets_ = 1;
     output_buckets_ = 1;
     loaded_path_.clear();
@@ -62,6 +64,12 @@ void NNUENetwork::unload() {
     ft_bias_.fill(0);
     out_weights_.clear();
     out_bias_.clear();
+    v4_l1_packed_.clear();
+    v4_l1_bias_.clear();
+    v4_l2_packed_.clear();
+    v4_l2_bias_.clear();
+    v4_l3_weights_.clear();
+    v4_l3_bias_.clear();
 }
 
 bool NNUENetwork::load_from_file(const std::string& path, std::string* error_out) {
@@ -71,7 +79,7 @@ bool NNUENetwork::load_from_file(const std::string& path, std::string* error_out
         return false;
     }
     std::streamsize sz = ifs.tellg();
-    if (sz < static_cast<std::streamsize>(sizeof(NNUEHeader)) || sz > 64 * 1024 * 1024) {
+    if (sz < static_cast<std::streamsize>(sizeof(NNUEHeader)) || sz > 128 * 1024 * 1024) {
         if (error_out) *error_out = "NNUE file size out of valid bounds";
         return false;
     }
@@ -97,13 +105,171 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
     static constexpr char MAGIC_V1[8] = {'N', 'N', 'U', 'E', 'V', '1', '\0', '\0'};
     static constexpr char MAGIC_V2[8] = {'N', 'N', 'U', 'E', 'V', '2', '\0', '\0'};
     static constexpr char MAGIC_V3[8] = {'N', 'N', 'U', 'E', 'V', '3', '\0', '\0'};
+    static constexpr char MAGIC_V4[8] = {'N', 'N', 'U', 'E', 'V', '4', '\0', '\0'};
 
     bool is_v1 = (std::memcmp(data, MAGIC_V1, 8) == 0);
     bool is_v2 = (std::memcmp(data, MAGIC_V2, 8) == 0);
     bool is_v3 = (std::memcmp(data, MAGIC_V3, 8) == 0);
-    if (!is_v1 && !is_v2 && !is_v3) {
+    bool is_v4 = (std::memcmp(data, MAGIC_V4, 8) == 0);
+    if (!is_v1 && !is_v2 && !is_v3 && !is_v4) {
         if (error_out) *error_out = "Invalid NNUE magic header";
         return false;
+    }
+
+    if (is_v4) {
+        const size_t header_bytes = sizeof(NNUEHeaderV4);
+        if (size < header_bytes) {
+            if (error_out) *error_out = "NNUEV4 buffer too small for header";
+            return false;
+        }
+        uint32_t version = read_u32_le(data + 8);
+        uint32_t input_size = read_u32_le(data + 12);
+        uint32_t king_buckets = read_u32_le(data + 16);
+        uint32_t hidden_size = read_u32_le(data + 20);
+        uint32_t l2_size = read_u32_le(data + 24);
+        uint32_t l3_size = read_u32_le(data + 28);
+        uint32_t output_buckets = read_u32_le(data + 32);
+        uint32_t qa = read_u32_le(data + 36);
+        uint32_t q1 = read_u32_le(data + 40);
+        uint32_t q2 = read_u32_le(data + 44);
+        uint32_t q3 = read_u32_le(data + 48);
+        uint32_t scale = read_u32_le(data + 52);
+        uint32_t expected_crc = read_u32_le(data + 56);
+
+        if (version != NNUE_V4_VERSION) {
+            if (error_out) *error_out = "Unsupported NNUEV4 format version: " + std::to_string(version);
+            return false;
+        }
+        if (input_size != static_cast<uint32_t>(NNUE_INPUT_SIZE) ||
+            king_buckets != static_cast<uint32_t>(NNUE_V4_KING_BUCKETS) ||
+            output_buckets != static_cast<uint32_t>(NNUE_V4_OUTPUT_BUCKETS) ||
+            hidden_size == 0 || hidden_size > static_cast<uint32_t>(NNUE_MAX_HIDDEN_SIZE) ||
+            (hidden_size % 128) != 0 ||
+            l2_size == 0 || l2_size > static_cast<uint32_t>(NNUE_V4_MAX_L2_SIZE) ||
+            (l2_size % 16) != 0 ||
+            l3_size == 0 || l3_size > static_cast<uint32_t>(NNUE_V4_MAX_L3_SIZE) ||
+            (l3_size % 16) != 0) {
+            if (error_out) *error_out = "Incompatible NNUEV4 architecture dimensions";
+            return false;
+        }
+        if (qa != static_cast<uint32_t>(NNUE_QA) ||
+            q1 != static_cast<uint32_t>(NNUE_V4_Q1) ||
+            q2 != static_cast<uint32_t>(NNUE_V4_Q2) ||
+            q3 != static_cast<uint32_t>(NNUE_V4_Q3) ||
+            scale != static_cast<uint32_t>(NNUE_SCALE)) {
+            if (error_out) *error_out = "Incompatible NNUEV4 quantization constants";
+            return false;
+        }
+
+        const size_t ft_w_count = static_cast<size_t>(king_buckets) * input_size * hidden_size;
+        const size_t ft_b_count = static_cast<size_t>(hidden_size);
+        const size_t l1_w_count = static_cast<size_t>(output_buckets) * hidden_size * l2_size;
+        const size_t l1_b_count = static_cast<size_t>(output_buckets) * l2_size;
+        const size_t l2_w_count = static_cast<size_t>(output_buckets) * l2_size * l3_size;
+        const size_t l2_b_count = static_cast<size_t>(output_buckets) * l3_size;
+        const size_t l3_w_count = static_cast<size_t>(output_buckets) * l3_size;
+        const size_t l3_b_count = static_cast<size_t>(output_buckets);
+        const size_t payload_bytes =
+            (ft_w_count + ft_b_count) * sizeof(int16_t) +
+            (l1_w_count + l2_w_count + l3_w_count) * sizeof(int8_t) +
+            (l1_b_count + l2_b_count + l3_b_count) * sizeof(int32_t);
+        const size_t expected_total = header_bytes + payload_bytes;
+
+        if (size != expected_total) {
+            if (error_out) {
+                *error_out = "Invalid NNUEV4 byte size (expected " + std::to_string(expected_total) +
+                             ", got " + std::to_string(size) + ")";
+            }
+            return false;
+        }
+
+        const uint8_t* payload = data + header_bytes;
+        uint32_t actual_crc = compute_crc32(payload, payload_bytes);
+        if (actual_crc != expected_crc) {
+            if (error_out) *error_out = "NNUEV4 payload CRC32 mismatch";
+            return false;
+        }
+
+        std::vector<int16_t> new_ft_w(ft_w_count);
+        std::array<int16_t, NNUE_MAX_HIDDEN_SIZE> new_ft_b{};
+        std::vector<int8_t> new_l1_packed(l1_w_count);
+        std::vector<int32_t> new_l1_b(l1_b_count);
+        std::vector<int8_t> new_l2_packed(l2_w_count);
+        std::vector<int32_t> new_l2_b(l2_b_count);
+        std::vector<int8_t> new_l3_w(l3_w_count);
+        std::vector<int32_t> new_l3_b(l3_b_count);
+
+        size_t off = 0;
+        for (size_t i = 0; i < ft_w_count; ++i, off += 2) {
+            new_ft_w[i] = read_i16_le(payload + off);
+        }
+        for (size_t i = 0; i < ft_b_count; ++i, off += 2) {
+            new_ft_b[i] = read_i16_le(payload + off);
+        }
+
+        // Unpack [bucket][in_i][out_j] -> SDOT layout [bucket][chunk_c = in_i/4][out_j][k = in_i%4]
+        const size_t H = hidden_size;
+        const size_t L2 = l2_size;
+        const size_t L3 = l3_size;
+        const size_t H_chunks = H / 4;
+        for (size_t b = 0; b < output_buckets; ++b) {
+            const size_t dst_b = b * H_chunks * L2 * 4;
+            for (size_t i = 0; i < H; ++i) {
+                const size_t c = i >> 2;
+                const size_t k = i & 3;
+                for (size_t j = 0; j < L2; ++j) {
+                    int8_t w = static_cast<int8_t>(payload[off++]);
+                    new_l1_packed[dst_b + (c * L2 + j) * 4 + k] = w;
+                }
+            }
+        }
+        for (size_t i = 0; i < l1_b_count; ++i, off += 4) {
+            new_l1_b[i] = read_i32_le(payload + off);
+        }
+
+        const size_t L2_chunks = L2 / 4;
+        for (size_t b = 0; b < output_buckets; ++b) {
+            const size_t dst_b = b * L2_chunks * L3 * 4;
+            for (size_t j = 0; j < L2; ++j) {
+                const size_t c = j >> 2;
+                const size_t m = j & 3;
+                for (size_t k = 0; k < L3; ++k) {
+                    int8_t w = static_cast<int8_t>(payload[off++]);
+                    new_l2_packed[dst_b + (c * L3 + k) * 4 + m] = w;
+                }
+            }
+        }
+        for (size_t i = 0; i < l2_b_count; ++i, off += 4) {
+            new_l2_b[i] = read_i32_le(payload + off);
+        }
+
+        for (size_t i = 0; i < l3_w_count; ++i) {
+            new_l3_w[i] = static_cast<int8_t>(payload[off++]);
+        }
+        for (size_t i = 0; i < l3_b_count; ++i, off += 4) {
+            new_l3_b[i] = read_i32_le(payload + off);
+        }
+
+        ft_weights_ = std::move(new_ft_w);
+        ft_bias_ = new_ft_b;
+        out_weights_.clear();
+        out_bias_.clear();
+        v4_l1_packed_ = std::move(new_l1_packed);
+        v4_l1_bias_ = std::move(new_l1_b);
+        v4_l2_packed_ = std::move(new_l2_packed);
+        v4_l2_bias_ = std::move(new_l2_b);
+        v4_l3_weights_ = std::move(new_l3_w);
+        v4_l3_bias_ = std::move(new_l3_b);
+        version_ = version;
+        hidden_size_ = static_cast<int>(hidden_size);
+        l2_size_ = static_cast<int>(l2_size);
+        l3_size_ = static_cast<int>(l3_size);
+        king_buckets_ = static_cast<int>(king_buckets);
+        output_buckets_ = static_cast<int>(output_buckets);
+        fast_i16_out_ = false;
+        loaded_ = true;
+        loaded_path_.clear();
+        return true;
     }
 
     size_t header_bytes = 0;
@@ -241,8 +407,16 @@ bool NNUENetwork::load_from_bytes(const uint8_t* data, size_t size, std::string*
     ft_bias_ = new_ft_b;
     out_weights_ = std::move(new_out_w);
     out_bias_ = std::move(new_out_b);
+    v4_l1_packed_.clear();
+    v4_l1_bias_.clear();
+    v4_l2_packed_.clear();
+    v4_l2_bias_.clear();
+    v4_l3_weights_.clear();
+    v4_l3_bias_.clear();
     version_ = version;
     hidden_size_ = static_cast<int>(hidden_size);
+    l2_size_ = 0;
+    l3_size_ = 0;
     king_buckets_ = static_cast<int>(king_buckets);
     output_buckets_ = static_cast<int>(output_buckets);
     // Proven overflow-free in int16/int32 SIMD for H<=1024: 256 * 255^2 * 127 = 2.114B < INT32_MAX.
@@ -263,10 +437,18 @@ void NNUENetwork::add_feature(int16_t* acc, int feature_idx) const {
         _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_add_epi16(a, b));
     }
 #elif defined(__ARM_NEON)
+    for (; i + 32 <= H; i += 32) {
+        int16x8_t a0 = vld1q_s16(acc + i + 0);
+        int16x8_t a1 = vld1q_s16(acc + i + 8);
+        int16x8_t a2 = vld1q_s16(acc + i + 16);
+        int16x8_t a3 = vld1q_s16(acc + i + 24);
+        vst1q_s16(acc + i + 0, vaddq_s16(a0, vld1q_s16(w + i + 0)));
+        vst1q_s16(acc + i + 8, vaddq_s16(a1, vld1q_s16(w + i + 8)));
+        vst1q_s16(acc + i + 16, vaddq_s16(a2, vld1q_s16(w + i + 16)));
+        vst1q_s16(acc + i + 24, vaddq_s16(a3, vld1q_s16(w + i + 24)));
+    }
     for (; i + 8 <= H; i += 8) {
-        int16x8_t a = vld1q_s16(acc + i);
-        int16x8_t b = vld1q_s16(w + i);
-        vst1q_s16(acc + i, vaddq_s16(a, b));
+        vst1q_s16(acc + i, vaddq_s16(vld1q_s16(acc + i), vld1q_s16(w + i)));
     }
 #endif
     for (; i < H; ++i) {
@@ -285,10 +467,18 @@ void NNUENetwork::sub_feature(int16_t* acc, int feature_idx) const {
         _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_sub_epi16(a, b));
     }
 #elif defined(__ARM_NEON)
+    for (; i + 32 <= H; i += 32) {
+        int16x8_t a0 = vld1q_s16(acc + i + 0);
+        int16x8_t a1 = vld1q_s16(acc + i + 8);
+        int16x8_t a2 = vld1q_s16(acc + i + 16);
+        int16x8_t a3 = vld1q_s16(acc + i + 24);
+        vst1q_s16(acc + i + 0, vsubq_s16(a0, vld1q_s16(w + i + 0)));
+        vst1q_s16(acc + i + 8, vsubq_s16(a1, vld1q_s16(w + i + 8)));
+        vst1q_s16(acc + i + 16, vsubq_s16(a2, vld1q_s16(w + i + 16)));
+        vst1q_s16(acc + i + 24, vsubq_s16(a3, vld1q_s16(w + i + 24)));
+    }
     for (; i + 8 <= H; i += 8) {
-        int16x8_t a = vld1q_s16(acc + i);
-        int16x8_t b = vld1q_s16(w + i);
-        vst1q_s16(acc + i, vsubq_s16(a, b));
+        vst1q_s16(acc + i, vsubq_s16(vld1q_s16(acc + i), vld1q_s16(w + i)));
     }
 #endif
     for (; i < H; ++i) {
@@ -309,11 +499,18 @@ void NNUENetwork::sub_add_feature(const int16_t* prev, int16_t* next, int sub_id
         _mm256_store_si256(reinterpret_cast<__m256i*>(next + i), _mm256_add_epi16(_mm256_sub_epi16(p, s), a));
     }
 #elif defined(__ARM_NEON)
+    for (; i + 32 <= H; i += 32) {
+        int16x8_t p0 = vsubq_s16(vld1q_s16(prev + i + 0), vld1q_s16(ws + i + 0));
+        int16x8_t p1 = vsubq_s16(vld1q_s16(prev + i + 8), vld1q_s16(ws + i + 8));
+        int16x8_t p2 = vsubq_s16(vld1q_s16(prev + i + 16), vld1q_s16(ws + i + 16));
+        int16x8_t p3 = vsubq_s16(vld1q_s16(prev + i + 24), vld1q_s16(ws + i + 24));
+        vst1q_s16(next + i + 0, vaddq_s16(p0, vld1q_s16(wa + i + 0)));
+        vst1q_s16(next + i + 8, vaddq_s16(p1, vld1q_s16(wa + i + 8)));
+        vst1q_s16(next + i + 16, vaddq_s16(p2, vld1q_s16(wa + i + 16)));
+        vst1q_s16(next + i + 24, vaddq_s16(p3, vld1q_s16(wa + i + 24)));
+    }
     for (; i + 8 <= H; i += 8) {
-        int16x8_t p = vld1q_s16(prev + i);
-        int16x8_t s = vld1q_s16(ws + i);
-        int16x8_t a = vld1q_s16(wa + i);
-        vst1q_s16(next + i, vaddq_s16(vsubq_s16(p, s), a));
+        vst1q_s16(next + i, vaddq_s16(vsubq_s16(vld1q_s16(prev + i), vld1q_s16(ws + i)), vld1q_s16(wa + i)));
     }
 #endif
     for (; i < H; ++i) {
@@ -338,12 +535,18 @@ void NNUENetwork::sub_sub_add_feature(const int16_t* prev, int16_t* next,
         _mm256_store_si256(reinterpret_cast<__m256i*>(next + i), r);
     }
 #elif defined(__ARM_NEON)
+    for (; i + 32 <= H; i += 32) {
+        int16x8_t p0 = vsubq_s16(vsubq_s16(vld1q_s16(prev + i + 0), vld1q_s16(ws1 + i + 0)), vld1q_s16(ws2 + i + 0));
+        int16x8_t p1 = vsubq_s16(vsubq_s16(vld1q_s16(prev + i + 8), vld1q_s16(ws1 + i + 8)), vld1q_s16(ws2 + i + 8));
+        int16x8_t p2 = vsubq_s16(vsubq_s16(vld1q_s16(prev + i + 16), vld1q_s16(ws1 + i + 16)), vld1q_s16(ws2 + i + 16));
+        int16x8_t p3 = vsubq_s16(vsubq_s16(vld1q_s16(prev + i + 24), vld1q_s16(ws1 + i + 24)), vld1q_s16(ws2 + i + 24));
+        vst1q_s16(next + i + 0, vaddq_s16(p0, vld1q_s16(wa1 + i + 0)));
+        vst1q_s16(next + i + 8, vaddq_s16(p1, vld1q_s16(wa1 + i + 8)));
+        vst1q_s16(next + i + 16, vaddq_s16(p2, vld1q_s16(wa1 + i + 16)));
+        vst1q_s16(next + i + 24, vaddq_s16(p3, vld1q_s16(wa1 + i + 24)));
+    }
     for (; i + 8 <= H; i += 8) {
-        int16x8_t p = vld1q_s16(prev + i);
-        int16x8_t s1 = vld1q_s16(ws1 + i);
-        int16x8_t s2 = vld1q_s16(ws2 + i);
-        int16x8_t a1 = vld1q_s16(wa1 + i);
-        vst1q_s16(next + i, vaddq_s16(vsubq_s16(vsubq_s16(p, s1), s2), a1));
+        vst1q_s16(next + i, vaddq_s16(vsubq_s16(vsubq_s16(vld1q_s16(prev + i), vld1q_s16(ws1 + i)), vld1q_s16(ws2 + i)), vld1q_s16(wa1 + i)));
     }
 #endif
     for (; i < H; ++i) {
@@ -512,7 +715,365 @@ void NNUENetwork::update_accumulator(const NNUEAccumulator& prev, NNUEAccumulato
     apply_dirty_perspective(prev.black.data(), next.black.data(), BLACK, dirty, 0, false);
 }
 
+int NNUENetwork::evaluate_v4_scalar_reference(const NNUEAccumulator& acc, Color stm) const {
+    const int H = hidden_size_;
+    const int half = H / 2;
+    const int L2 = l2_size_;
+    const int L3 = l3_size_;
+    const int bucket = nnue_output_bucket(acc.piece_count, output_buckets_);
+    const int16_t* us = (stm == WHITE) ? acc.white.data() : acc.black.data();
+    const int16_t* them = (stm == WHITE) ? acc.black.data() : acc.white.data();
+
+    alignas(64) int8_t hl1[NNUE_MAX_HIDDEN_SIZE];
+    for (int i = 0; i < half; ++i) {
+        int32_t a_us = std::clamp<int32_t>(us[i], 0, NNUE_QA);
+        int32_t b_us = std::clamp<int32_t>(us[i + half], 0, NNUE_QA);
+        hl1[i] = static_cast<int8_t>((a_us * b_us) >> 9);
+
+        int32_t a_th = std::clamp<int32_t>(them[i], 0, NNUE_QA);
+        int32_t b_th = std::clamp<int32_t>(them[i + half], 0, NNUE_QA);
+        hl1[i + half] = static_cast<int8_t>((a_th * b_th) >> 9);
+    }
+
+    const int num_chunks = H / 4;
+    const int8_t* l1_w = v4_l1_packed_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(H) * static_cast<size_t>(L2);
+    const int32_t* l1_b = v4_l1_bias_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L2);
+
+    alignas(64) int32_t acc_l1[NNUE_V4_MAX_L2_SIZE]{};
+    for (int j = 0; j < L2; ++j) acc_l1[j] = l1_b[j];
+    for (int c = 0; c < num_chunks; ++c) {
+        const int base = c * 4;
+        if ((hl1[base] | hl1[base + 1] | hl1[base + 2] | hl1[base + 3]) == 0) continue;
+        const int8_t* w = l1_w + static_cast<size_t>(c) * static_cast<size_t>(L2) * 4;
+        for (int j = 0; j < L2; ++j) {
+            const int8_t* wj = w + static_cast<size_t>(j) * 4;
+            acc_l1[j] += static_cast<int32_t>(hl1[base + 0]) * static_cast<int32_t>(wj[0]) +
+                         static_cast<int32_t>(hl1[base + 1]) * static_cast<int32_t>(wj[1]) +
+                         static_cast<int32_t>(hl1[base + 2]) * static_cast<int32_t>(wj[2]) +
+                         static_cast<int32_t>(hl1[base + 3]) * static_cast<int32_t>(wj[3]);
+        }
+    }
+
+    const int32_t skip_raw = acc_l1[0];
+
+    alignas(64) int8_t hl2[NNUE_V4_MAX_L2_SIZE]{};
+    for (int j = 0; j < L2; ++j) {
+        int32_t v = std::clamp<int32_t>(acc_l1[j] >> 6, 0, 127);
+        hl2[j] = static_cast<int8_t>((v * v) >> 7);
+    }
+
+    const int l2_chunks = L2 / 4;
+    const int8_t* l2_w = v4_l2_packed_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L2) * static_cast<size_t>(L3);
+    const int32_t* l2_b = v4_l2_bias_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L3);
+
+    alignas(64) int32_t acc_l2[NNUE_V4_MAX_L3_SIZE]{};
+    for (int k = 0; k < L3; ++k) acc_l2[k] = l2_b[k];
+    for (int c = 0; c < l2_chunks; ++c) {
+        const int base = c * 4;
+        const int8_t* w = l2_w + static_cast<size_t>(c) * static_cast<size_t>(L3) * 4;
+        for (int k = 0; k < L3; ++k) {
+            const int8_t* wk = w + static_cast<size_t>(k) * 4;
+            acc_l2[k] += static_cast<int32_t>(hl2[base + 0]) * static_cast<int32_t>(wk[0]) +
+                         static_cast<int32_t>(hl2[base + 1]) * static_cast<int32_t>(wk[1]) +
+                         static_cast<int32_t>(hl2[base + 2]) * static_cast<int32_t>(wk[2]) +
+                         static_cast<int32_t>(hl2[base + 3]) * static_cast<int32_t>(wk[3]);
+        }
+    }
+
+    const int8_t* l3_w = v4_l3_weights_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L3);
+    int32_t acc_l3 = v4_l3_bias_[static_cast<size_t>(bucket)];
+    for (int k = 0; k < L3; ++k) {
+        int32_t v = std::clamp<int32_t>(acc_l2[k] >> 6, 0, 126);
+        int32_t act = (v * v) >> 7;
+        acc_l3 += act * static_cast<int32_t>(l3_w[k]);
+    }
+
+    const int64_t out_cp = (static_cast<int64_t>(acc_l3) * static_cast<int64_t>(NNUE_SCALE)) / NNUE_V4_L3_SCALE;
+    const int64_t skip_cp = (static_cast<int64_t>(skip_raw) * static_cast<int64_t>(NNUE_SCALE)) / NNUE_V4_L1_SCALE;
+    return static_cast<int>(out_cp + skip_cp);
+}
+
+int NNUENetwork::evaluate_v4_accumulator(const NNUEAccumulator& acc, Color stm) const {
+#if defined(__ARM_FEATURE_DOTPROD) && defined(__ARM_NEON)
+    const int H = hidden_size_;
+    const int half = H / 2;
+    const int L2 = l2_size_;
+    const int L3 = l3_size_;
+    const int bucket = nnue_output_bucket(acc.piece_count, output_buckets_);
+    const int16_t* us = (stm == WHITE) ? acc.white.data() : acc.black.data();
+    const int16_t* them = (stm == WHITE) ? acc.black.data() : acc.white.data();
+
+    static constexpr uint16_t NNZ_LUT[16][4] = {
+        {0, 0, 0, 0}, {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0},
+        {2, 0, 0, 0}, {0, 2, 0, 0}, {1, 2, 0, 0}, {0, 1, 2, 0},
+        {3, 0, 0, 0}, {0, 3, 0, 0}, {1, 3, 0, 0}, {0, 1, 3, 0},
+        {2, 3, 0, 0}, {0, 2, 3, 0}, {1, 2, 3, 0}, {0, 1, 2, 3},
+    };
+    static constexpr uint8_t NNZ_CNT[16] = {
+        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4,
+    };
+    static constexpr uint32_t BIT_MASK_INIT[4] = {1U, 2U, 4U, 8U};
+    const uint32x4_t bit_mask = vld1q_u32(BIT_MASK_INIT);
+
+    alignas(64) uint32_t chunks[NNUE_MAX_HIDDEN_SIZE / 4];
+    alignas(64) uint16_t nnz[NNUE_MAX_HIDDEN_SIZE / 4 + 4];
+    int nnz_count = 0;
+
+    const int16x8_t zero16 = vdupq_n_s16(0);
+    const int16x8_t qa16 = vdupq_n_s16(static_cast<int16_t>(NNUE_QA));
+
+    auto pack_half = [&](const int16_t* src, int chunk_offset) {
+        for (int i = 0; i < half; i += 16) {
+            uint16x8_t a0 = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(vld1q_s16(src + i), zero16), qa16));
+            uint16x8_t b0 = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(vld1q_s16(src + half + i), zero16), qa16));
+            uint8x8_t p0 = vshr_n_u8(vshrn_n_u16(vmulq_u16(a0, b0), 8), 1);
+
+            uint16x8_t a1 = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(vld1q_s16(src + i + 8), zero16), qa16));
+            uint16x8_t b1 = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(vld1q_s16(src + half + i + 8), zero16), qa16));
+            uint8x8_t p1 = vshr_n_u8(vshrn_n_u16(vmulq_u16(a1, b1), 8), 1);
+
+            uint32x4_t v32 = vreinterpretq_u32_u8(vcombine_u8(p0, p1));
+            const int c = chunk_offset + (i >> 2);
+            vst1q_u32(chunks + c, v32);
+
+            uint32x4_t nz = vtstq_u32(v32, v32);
+            uint32_t mask = vaddvq_u32(vandq_u32(nz, bit_mask));
+            uint16x4_t idxs = vadd_u16(vld1_u16(NNZ_LUT[mask]), vdup_n_u16(static_cast<uint16_t>(c)));
+            vst1_u16(nnz + nnz_count, idxs);
+            nnz_count += NNZ_CNT[mask];
+        }
+    };
+
+    pack_half(us, 0);
+    pack_half(them, half >> 2);
+
+    const int8_t* l1_w = v4_l1_packed_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(H) * static_cast<size_t>(L2);
+    const int32_t* l1_b = v4_l1_bias_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L2);
+    alignas(64) int32_t acc_l1[NNUE_V4_MAX_L2_SIZE];
+
+    if (L2 == 16) {
+        int32x4_t acc0 = vld1q_s32(l1_b + 0);
+        int32x4_t acc1 = vld1q_s32(l1_b + 4);
+        int32x4_t acc2 = vld1q_s32(l1_b + 8);
+        int32x4_t acc3 = vld1q_s32(l1_b + 12);
+        int32x4_t acc4 = vdupq_n_s32(0);
+        int32x4_t acc5 = vdupq_n_s32(0);
+        int32x4_t acc6 = vdupq_n_s32(0);
+        int32x4_t acc7 = vdupq_n_s32(0);
+
+        int idx = 0;
+        for (; idx + 1 < nnz_count; idx += 2) {
+            const int c0 = nnz[idx];
+            const int c1 = nnz[idx + 1];
+            const int8x16_t vin0 = vreinterpretq_s8_u32(vdupq_n_u32(chunks[c0]));
+            const int8x16_t vin1 = vreinterpretq_s8_u32(vdupq_n_u32(chunks[c1]));
+            const int8_t* w0 = l1_w + static_cast<size_t>(c0) * 64;
+            const int8_t* w1 = l1_w + static_cast<size_t>(c1) * 64;
+            acc0 = vdotq_s32(acc0, vin0, vld1q_s8(w0 + 0));
+            acc1 = vdotq_s32(acc1, vin0, vld1q_s8(w0 + 16));
+            acc2 = vdotq_s32(acc2, vin0, vld1q_s8(w0 + 32));
+            acc3 = vdotq_s32(acc3, vin0, vld1q_s8(w0 + 48));
+            acc4 = vdotq_s32(acc4, vin1, vld1q_s8(w1 + 0));
+            acc5 = vdotq_s32(acc5, vin1, vld1q_s8(w1 + 16));
+            acc6 = vdotq_s32(acc6, vin1, vld1q_s8(w1 + 32));
+            acc7 = vdotq_s32(acc7, vin1, vld1q_s8(w1 + 48));
+        }
+        acc0 = vaddq_s32(acc0, acc4);
+        acc1 = vaddq_s32(acc1, acc5);
+        acc2 = vaddq_s32(acc2, acc6);
+        acc3 = vaddq_s32(acc3, acc7);
+        if (idx < nnz_count) {
+            const int c = nnz[idx];
+            const int8x16_t vin = vreinterpretq_s8_u32(vdupq_n_u32(chunks[c]));
+            const int8_t* w = l1_w + static_cast<size_t>(c) * 64;
+            acc0 = vdotq_s32(acc0, vin, vld1q_s8(w + 0));
+            acc1 = vdotq_s32(acc1, vin, vld1q_s8(w + 16));
+            acc2 = vdotq_s32(acc2, vin, vld1q_s8(w + 32));
+            acc3 = vdotq_s32(acc3, vin, vld1q_s8(w + 48));
+        }
+
+        const int32_t skip_raw = vgetq_lane_s32(acc0, 0);
+
+        // Vectorized SCReLU directly from registers acc0..acc3 -> hl2 (16 bytes)
+        const int32x4_t zero32 = vdupq_n_s32(0);
+        const int32x4_t max127 = vdupq_n_s32(127);
+        auto screlu4 = [&](int32x4_t x) -> int16x4_t {
+            int32x4_t v = vminq_s32(vmaxq_s32(vshrq_n_s32(x, 6), zero32), max127);
+            return vmovn_s32(vshrq_n_s32(vmulq_s32(v, v), 7));
+        };
+        int8x16_t hl2_vec = vcombine_s8(
+            vmovn_s16(vcombine_s16(screlu4(acc0), screlu4(acc1))),
+            vmovn_s16(vcombine_s16(screlu4(acc2), screlu4(acc3))));
+
+        if (L3 == 32) {
+            const uint32x4_t hl2_u32 = vreinterpretq_u32_s8(hl2_vec);
+            const int8_t* l2_w = v4_l2_packed_.data() + static_cast<size_t>(bucket) * 512;
+            const int32_t* l2_b = v4_l2_bias_.data() + static_cast<size_t>(bucket) * 32;
+            int32x4_t b0 = vld1q_s32(l2_b + 0);
+            int32x4_t b1 = vld1q_s32(l2_b + 4);
+            int32x4_t b2 = vld1q_s32(l2_b + 8);
+            int32x4_t b3 = vld1q_s32(l2_b + 12);
+            int32x4_t b4 = vld1q_s32(l2_b + 16);
+            int32x4_t b5 = vld1q_s32(l2_b + 20);
+            int32x4_t b6 = vld1q_s32(l2_b + 24);
+            int32x4_t b7 = vld1q_s32(l2_b + 28);
+
+            auto l2_step = [&](uint32_t chunk_val, const int8_t* w) {
+                const int8x16_t vin = vreinterpretq_s8_u32(vdupq_n_u32(chunk_val));
+                b0 = vdotq_s32(b0, vin, vld1q_s8(w + 0));
+                b1 = vdotq_s32(b1, vin, vld1q_s8(w + 16));
+                b2 = vdotq_s32(b2, vin, vld1q_s8(w + 32));
+                b3 = vdotq_s32(b3, vin, vld1q_s8(w + 48));
+                b4 = vdotq_s32(b4, vin, vld1q_s8(w + 64));
+                b5 = vdotq_s32(b5, vin, vld1q_s8(w + 80));
+                b6 = vdotq_s32(b6, vin, vld1q_s8(w + 96));
+                b7 = vdotq_s32(b7, vin, vld1q_s8(w + 112));
+            };
+            l2_step(vgetq_lane_u32(hl2_u32, 0), l2_w + 0);
+            l2_step(vgetq_lane_u32(hl2_u32, 1), l2_w + 128);
+            l2_step(vgetq_lane_u32(hl2_u32, 2), l2_w + 256);
+            l2_step(vgetq_lane_u32(hl2_u32, 3), l2_w + 384);
+
+            const int32x4_t max126 = vdupq_n_s32(126);
+            auto screlu4_l2 = [&](int32x4_t x) -> int16x4_t {
+                int32x4_t v = vminq_s32(vmaxq_s32(vshrq_n_s32(x, 6), zero32), max126);
+                return vmovn_s32(vshrq_n_s32(vmulq_s32(v, v), 7));
+            };
+            int8x16_t hl3_lo = vcombine_s8(
+                vmovn_s16(vcombine_s16(screlu4_l2(b0), screlu4_l2(b1))),
+                vmovn_s16(vcombine_s16(screlu4_l2(b2), screlu4_l2(b3))));
+            int8x16_t hl3_hi = vcombine_s8(
+                vmovn_s16(vcombine_s16(screlu4_l2(b4), screlu4_l2(b5))),
+                vmovn_s16(vcombine_s16(screlu4_l2(b6), screlu4_l2(b7))));
+
+            const int8_t* l3_w = v4_l3_weights_.data() + static_cast<size_t>(bucket) * 32;
+            int32x4_t sum32 = vdotq_s32(vdupq_n_s32(0), hl3_lo, vld1q_s8(l3_w + 0));
+            sum32 = vdotq_s32(sum32, hl3_hi, vld1q_s8(l3_w + 16));
+            const int32_t acc_l3 = v4_l3_bias_[static_cast<size_t>(bucket)] + vaddvq_s32(sum32);
+
+            const int64_t out_cp = (static_cast<int64_t>(acc_l3) * static_cast<int64_t>(NNUE_SCALE)) / NNUE_V4_L3_SCALE;
+            const int64_t skip_cp = (static_cast<int64_t>(skip_raw) * static_cast<int64_t>(NNUE_SCALE)) / NNUE_V4_L1_SCALE;
+            return static_cast<int>(out_cp + skip_cp);
+        }
+
+        vst1q_s32(acc_l1 + 0, acc0);
+        vst1q_s32(acc_l1 + 4, acc1);
+        vst1q_s32(acc_l1 + 8, acc2);
+        vst1q_s32(acc_l1 + 12, acc3);
+    } else {
+        for (int j = 0; j < L2; j += 4) {
+            vst1q_s32(acc_l1 + j, vld1q_s32(l1_b + j));
+        }
+        const size_t stride = static_cast<size_t>(L2) * 4;
+        for (int idx = 0; idx < nnz_count; ++idx) {
+            const int c = nnz[idx];
+            const int8x16_t vin = vreinterpretq_s8_u32(vdupq_n_u32(chunks[c]));
+            const int8_t* w = l1_w + static_cast<size_t>(c) * stride;
+            for (int j = 0; j < L2; j += 4) {
+                int32x4_t a = vld1q_s32(acc_l1 + j);
+                a = vdotq_s32(a, vin, vld1q_s8(w + static_cast<size_t>(j) * 4));
+                vst1q_s32(acc_l1 + j, a);
+            }
+        }
+    }
+
+    const int32_t skip_raw = acc_l1[0];
+
+    alignas(64) int8_t hl2[NNUE_V4_MAX_L2_SIZE];
+    const int32x4_t zero32 = vdupq_n_s32(0);
+    const int32x4_t max127 = vdupq_n_s32(127);
+    for (int j = 0; j < L2; j += 4) {
+        int32x4_t v = vminq_s32(vmaxq_s32(vshrq_n_s32(vld1q_s32(acc_l1 + j), 6), zero32), max127);
+        int32x4_t sq = vshrq_n_s32(vmulq_s32(v, v), 7);
+        hl2[j + 0] = static_cast<int8_t>(vgetq_lane_s32(sq, 0));
+        hl2[j + 1] = static_cast<int8_t>(vgetq_lane_s32(sq, 1));
+        hl2[j + 2] = static_cast<int8_t>(vgetq_lane_s32(sq, 2));
+        hl2[j + 3] = static_cast<int8_t>(vgetq_lane_s32(sq, 3));
+    }
+
+    const int l2_chunks = L2 / 4;
+    alignas(64) uint32_t hl2_chunks[NNUE_V4_MAX_L2_SIZE / 4];
+    std::memcpy(hl2_chunks, hl2, static_cast<size_t>(L2));
+
+    const int8_t* l2_w = v4_l2_packed_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L2) * static_cast<size_t>(L3);
+    const int32_t* l2_b = v4_l2_bias_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L3);
+    alignas(64) int32_t acc_l2[NNUE_V4_MAX_L3_SIZE];
+
+    for (int k = 0; k < L3; k += 4) {
+        vst1q_s32(acc_l2 + k, vld1q_s32(l2_b + k));
+    }
+    const size_t l2_stride = static_cast<size_t>(L3) * 4;
+    for (int c = 0; c < l2_chunks; ++c) {
+        if (hl2_chunks[c] == 0U) continue;
+        const int8x16_t vin = vreinterpretq_s8_u32(vdupq_n_u32(hl2_chunks[c]));
+        const int8_t* w = l2_w + static_cast<size_t>(c) * l2_stride;
+        for (int k = 0; k < L3; k += 4) {
+            int32x4_t a = vld1q_s32(acc_l2 + k);
+            a = vdotq_s32(a, vin, vld1q_s8(w + static_cast<size_t>(k) * 4));
+            vst1q_s32(acc_l2 + k, a);
+        }
+    }
+
+    alignas(64) int8_t hl3[NNUE_V4_MAX_L3_SIZE];
+    const int32x4_t max126 = vdupq_n_s32(126);
+    for (int k = 0; k < L3; k += 4) {
+        int32x4_t v = vminq_s32(vmaxq_s32(vshrq_n_s32(vld1q_s32(acc_l2 + k), 6), zero32), max126);
+        int32x4_t sq = vshrq_n_s32(vmulq_s32(v, v), 7);
+        hl3[k + 0] = static_cast<int8_t>(vgetq_lane_s32(sq, 0));
+        hl3[k + 1] = static_cast<int8_t>(vgetq_lane_s32(sq, 1));
+        hl3[k + 2] = static_cast<int8_t>(vgetq_lane_s32(sq, 2));
+        hl3[k + 3] = static_cast<int8_t>(vgetq_lane_s32(sq, 3));
+    }
+
+    const int8_t* l3_w = v4_l3_weights_.data() + static_cast<size_t>(bucket) * static_cast<size_t>(L3);
+    int32x4_t sum32 = vdupq_n_s32(0);
+    for (int k = 0; k < L3; k += 16) {
+        sum32 = vdotq_s32(sum32, vld1q_s8(hl3 + k), vld1q_s8(l3_w + k));
+    }
+    const int32_t acc_l3 = v4_l3_bias_[static_cast<size_t>(bucket)] + vaddvq_s32(sum32);
+
+    const int64_t out_cp = (static_cast<int64_t>(acc_l3) * static_cast<int64_t>(NNUE_SCALE)) / NNUE_V4_L3_SCALE;
+    const int64_t skip_cp = (static_cast<int64_t>(skip_raw) * static_cast<int64_t>(NNUE_SCALE)) / NNUE_V4_L1_SCALE;
+    return static_cast<int>(out_cp + skip_cp);
+#else
+    return evaluate_v4_scalar_reference(acc, stm);
+#endif
+}
+
+void NNUENetwork::measure_v4_nnz_stats(const Position& pos, int& nnz_chunks, int& total_chunks) const {
+    NNUEAccumulator acc;
+    refresh_accumulator(pos, acc);
+    const int H = hidden_size_;
+    const int half = H / 2;
+    const Color stm = pos.side_to_move();
+    const int16_t* us = (stm == WHITE) ? acc.white.data() : acc.black.data();
+    const int16_t* them = (stm == WHITE) ? acc.black.data() : acc.white.data();
+
+    int8_t hl1[NNUE_MAX_HIDDEN_SIZE];
+    for (int i = 0; i < half; ++i) {
+        int32_t a_us = std::clamp<int32_t>(us[i], 0, NNUE_QA);
+        int32_t b_us = std::clamp<int32_t>(us[i + half], 0, NNUE_QA);
+        hl1[i] = static_cast<int8_t>((a_us * b_us) >> 9);
+        int32_t a_th = std::clamp<int32_t>(them[i], 0, NNUE_QA);
+        int32_t b_th = std::clamp<int32_t>(them[i + half], 0, NNUE_QA);
+        hl1[i + half] = static_cast<int8_t>((a_th * b_th) >> 9);
+    }
+
+    total_chunks = H / 4;
+    nnz_chunks = 0;
+    for (int c = 0; c < total_chunks; ++c) {
+        int base = c * 4;
+        if ((hl1[base] | hl1[base + 1] | hl1[base + 2] | hl1[base + 3]) != 0) {
+            ++nnz_chunks;
+        }
+    }
+}
+
 int NNUENetwork::evaluate_accumulator(const NNUEAccumulator& acc, Color stm) const {
+    if (version_ == NNUE_V4_VERSION) {
+        return evaluate_v4_accumulator(acc, stm);
+    }
+
     const int H = hidden_size_;
     const int bucket = nnue_output_bucket(acc.piece_count, output_buckets_);
     const int16_t* us = (stm == WHITE) ? acc.white.data() : acc.black.data();

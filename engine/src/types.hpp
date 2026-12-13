@@ -141,5 +141,7 @@ constexpr int MAX_PLY = 128;
 constexpr int INF_SCORE = 32000;
 constexpr int MATE_SCORE = 31000;
 constexpr int MATE_IN_MAX_PLY = MATE_SCORE - MAX_PLY;
+constexpr int TB_WIN_SCORE = 28000;
+constexpr int TB_WIN_IN_MAX_PLY = TB_WIN_SCORE - MAX_PLY;
 
 }  // namespace nnue_chess

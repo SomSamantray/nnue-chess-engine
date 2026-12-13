@@ -21,6 +21,8 @@ run_out/
 shards/
 weights/nnue_v2_checkpoints.zip
 weights/nnue_v3_checkpoints.zip
+weights/nnue_v4_checkpoints.zip
+weights/*.bin
 weights/spsa_*.json
 eval/bin/
 eval/books/

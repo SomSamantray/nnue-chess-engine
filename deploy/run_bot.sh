@@ -53,12 +53,14 @@ if [ -n "$POLYGLOT_BOOK" ]; then
 fi
 
 SYZYGY_ENABLED="false"
+ENGINE_SYZYGY_PATH="<empty>"
 if [ -n "$SYZYGY_PATH" ]; then
   if [ ! -d "$SYZYGY_PATH" ]; then
     echo "ERROR: Configured SYZYGY_PATH directory does not exist: $SYZYGY_PATH" >&2
     exit 1
   fi
   SYZYGY_ENABLED="true"
+  ENGINE_SYZYGY_PATH="$SYZYGY_PATH"
 fi
 
 if [ "$ONLINE_EGTB_ENABLED" != "true" ] && [ "$ONLINE_EGTB_ENABLED" != "false" ]; then
@@ -72,7 +74,7 @@ cleanup() { rm -rf "$RUNTIME_DIR"; }
 trap cleanup EXIT
 
 RUNTIME_CFG="$RUNTIME_DIR/config.yml"
-python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" "$SYZYGY_PATH" "$SYZYGY_ENABLED" "$ONLINE_EGTB_ENABLED" "$ENGINE_THREADS" <<'PY'
+python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" "$SYZYGY_PATH" "$SYZYGY_ENABLED" "$ONLINE_EGTB_ENABLED" "$ENGINE_THREADS" "$ENGINE_SYZYGY_PATH" <<'PY'
 import os, sys
 (
     template_path,
@@ -85,7 +87,8 @@ import os, sys
     syzygy_enabled,
     online_egtb_enabled,
     engine_threads,
-) = sys.argv[1:11]
+    engine_syzygy_path,
+) = sys.argv[1:12]
 token = os.environ["LICHESS_BOT_TOKEN"]
 text = open(template_path, "r", encoding="utf-8").read()
 text = (
@@ -98,6 +101,7 @@ text = (
         .replace("__SYZYGY_ENABLED__", syzygy_enabled)
         .replace("__ONLINE_EGTB_ENABLED__", online_egtb_enabled)
         .replace("__ENGINE_THREADS__", engine_threads)
+        .replace("__ENGINE_SYZYGY_PATH__", engine_syzygy_path)
 )
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -115,6 +119,7 @@ for placeholder in (
     "__SYZYGY_ENABLED__",
     "__ONLINE_EGTB_ENABLED__",
     "__ENGINE_THREADS__",
+    "__ENGINE_SYZYGY_PATH__",
 ):
     assert placeholder not in cfg, f"Placeholder {placeholder} was not substituted"
 assert "concurrency: 1" in cfg, "concurrency cap missing"

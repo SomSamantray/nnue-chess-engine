@@ -1,6 +1,7 @@
 #include "search.hpp"
 #include "movegen.hpp"
 #include "movepicker.hpp"
+#include "syzygy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,14 +19,14 @@ constexpr int CORR_MAX = 16384;
 constexpr int CORR_SCALE = 128;
 
 inline int score_to_tt(int score, int ply) {
-    if (score > MATE_IN_MAX_PLY) return score + ply;
-    if (score < -MATE_IN_MAX_PLY) return score - ply;
+    if (score >= TB_WIN_IN_MAX_PLY) return score + ply;
+    if (score <= -TB_WIN_IN_MAX_PLY) return score - ply;
     return score;
 }
 
 inline int score_from_tt(int score, int ply) {
-    if (score > MATE_IN_MAX_PLY) return score - ply;
-    if (score < -MATE_IN_MAX_PLY) return score + ply;
+    if (score >= TB_WIN_IN_MAX_PLY) return score - ply;
+    if (score <= -TB_WIN_IN_MAX_PLY) return score + ply;
     return score;
 }
 
@@ -73,6 +74,8 @@ void SearchWorker::clear_heuristics() {
 void SearchWorker::prepare_for_search() {
     local_nodes = 0;
     nodes.store(0, std::memory_order_relaxed);
+    local_tb_hits = 0;
+    tb_hits.store(0, std::memory_order_relaxed);
     time_up = false;
     for (auto& e : ss) e = SearchStackEntry{};
     for (auto& k : killers) k = {MOVE_NONE, MOVE_NONE};
@@ -210,8 +213,17 @@ uint64_t Searcher::total_nodes() const {
     return sum;
 }
 
+uint64_t Searcher::total_tb_hits() const {
+    uint64_t sum = 0;
+    for (const auto& w : workers_) {
+        sum += w->tb_hits.load(std::memory_order_relaxed);
+    }
+    return sum;
+}
+
 void Searcher::check_limits(SearchWorker& w) {
     w.nodes.store(w.local_nodes, std::memory_order_relaxed);
+    w.tb_hits.store(w.local_tb_hits, std::memory_order_relaxed);
     if (stop_flag_.load(std::memory_order_relaxed)) {
         w.time_up = true;
         return;
@@ -468,7 +480,7 @@ int Searcher::qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, in
 }
 
 int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, int depth, int ply,
-                        int alpha, int beta, bool allow_null) {
+                        int alpha, int beta, bool allow_null, bool cut_node) {
     if ((w.local_nodes & 1023ULL) == 0) check_limits(w);
     if (w.time_up) return 0;
 
@@ -476,6 +488,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
     bool is_pv = (beta - alpha) > 1;
     bool in_chk = pos.in_check();
     Move excluded = w.ss[ply].excluded_move;
+    w.ss[ply].double_extensions = (ply > 0) ? w.ss[ply - 1].double_extensions : 0;
 
     if (!is_root) {
         if (pos.is_repetition(ply) || pos.is_insufficient_material()) return 0;
@@ -517,6 +530,42 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
         }
     }
 
+    // Native in-search Syzygy WDL tablebase probing
+    if (!is_root && excluded == MOVE_NONE && tb_max_pieces_ > 0 && depth >= params_.syzygy_probe_depth &&
+        pos.castling_rights() == NO_CASTLING && pos.halfmove_clock() == 0) {
+        int limit = std::min(params_.syzygy_probe_limit, tb_max_pieces_);
+        if (popcount(pos.pieces()) <= limit) {
+            SyzygyWDL wdl = syzygy::probe_wdl(pos);
+            if (wdl != SyzygyWDL::FAILED) {
+                ++w.local_tb_hits;
+                int tb_score = 0;
+                TTBound tb_bound = BOUND_EXACT;
+                if (wdl == SyzygyWDL::WIN) {
+                    tb_score = TB_WIN_SCORE - ply;
+                    tb_bound = BOUND_LOWER;
+                } else if (wdl == SyzygyWDL::LOSS) {
+                    tb_score = -TB_WIN_SCORE + ply;
+                    tb_bound = BOUND_UPPER;
+                } else {
+                    // DRAW, CURSED_WIN, BLESSED_LOSS -> FIDE 50-move draw score 0
+                    tb_score = 0;
+                    tb_bound = BOUND_EXACT;
+                }
+                if (tb_bound == BOUND_EXACT ||
+                    (tb_bound == BOUND_LOWER && tb_score >= beta) ||
+                    (tb_bound == BOUND_UPPER && tb_score <= alpha)) {
+                    tt_.store(pos.hash(), MOVE_NONE, score_to_tt(tb_score, ply),
+                              std::min(MAX_PLY - 1, depth + 6), tb_bound);
+                    return tb_score;
+                }
+                if (is_pv) {
+                    if (tb_bound == BOUND_LOWER) alpha = std::max(alpha, tb_score);
+                    else if (tb_bound == BOUND_UPPER) beta = std::min(beta, tb_score);
+                }
+            }
+        }
+    }
+
     // Internal Iterative Reductions (IIR)
     if (depth >= 4 && tt_move == MOVE_NONE && excluded == MOVE_NONE) {
         --depth;
@@ -534,7 +583,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
 
         // Refine eval using TT bound when available (without mutating w.ss[ply].static_eval)
         int eval = static_eval;
-        if (tt_hit && std::abs(tt_score) < MATE_IN_MAX_PLY) {
+        if (tt_hit && std::abs(tt_score) < TB_WIN_IN_MAX_PLY) {
             if ((tte.bound == BOUND_LOWER && tt_score > eval) ||
                 (tte.bound == BOUND_UPPER && tt_score < eval) ||
                 tte.bound == BOUND_EXACT) {
@@ -546,13 +595,13 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
             // Reverse futility pruning (static null move)
             int rfp_margin = params_.rfp_margin * std::max(1, depth - (improving ? 1 : 0));
             if (depth <= 6 && eval - rfp_margin >= beta &&
-                std::abs(beta) < MATE_IN_MAX_PLY) {
+                std::abs(beta) < TB_WIN_IN_MAX_PLY) {
                 return eval;
             }
 
             // Razoring at shallow depth
             if (depth <= 2 && eval + params_.razoring_margin * depth <= alpha &&
-                std::abs(alpha) < MATE_IN_MAX_PLY) {
+                std::abs(alpha) < TB_WIN_IN_MAX_PLY) {
                 int qscore = qsearch(w, pos, net, ply, alpha, beta);
                 if (w.time_up) return 0;
                 if (qscore <= alpha) return qscore;
@@ -565,17 +614,17 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
                 w.ss[ply].move = MOVE_NONE;
                 w.ss[ply].moved_piece = NO_PIECE;
                 pos.make_null_move();
-                int score = -alphabeta(w, pos, net, depth - 1 - R, ply + 1, -beta, -beta + 1, false);
+                int score = -alphabeta(w, pos, net, depth - 1 - R, ply + 1, -beta, -beta + 1, false, !cut_node);
                 pos.unmake_null_move();
                 if (w.time_up) return 0;
                 if (score >= beta) {
-                    return (score >= MATE_IN_MAX_PLY) ? beta : score;
+                    return (score >= TB_WIN_IN_MAX_PLY) ? beta : score;
                 }
             }
 
             // ProbCut: shallow reduced search on winning captures
-            if (depth >= 5 && std::abs(beta) < MATE_IN_MAX_PLY) {
-                int pc_beta = std::min(beta + params_.probcut_margin, MATE_IN_MAX_PLY - 1);
+            if (depth >= 5 && std::abs(beta) < TB_WIN_IN_MAX_PLY) {
+                int pc_beta = std::min(beta + params_.probcut_margin, TB_WIN_IN_MAX_PLY - 1);
                 int pc_depth = depth - 4;
                 if (!tt_hit || tte.depth < pc_depth || tt_score >= pc_beta) {
                     MovePicker pc_picker(
@@ -602,7 +651,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
 
                         int pc_score = -qsearch(w, pos, net, ply + 1, -pc_beta, -pc_beta + 1);
                         if (!w.time_up && pc_score >= pc_beta) {
-                            pc_score = -alphabeta(w, pos, net, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, true);
+                            pc_score = -alphabeta(w, pos, net, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, true, !cut_node);
                         }
 
                         if (net.is_loaded()) w.nnue_stack.pop();
@@ -690,25 +739,32 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
             }
         }
 
-        // Singular Extensions + Multi-Cut on TT move
+        // Singular Extensions (Single, Path-Bounded Double, Negative) + Multi-Cut on TT move
         int extension = 0;
         if (!is_root && depth >= 8 && m == tt_move && excluded == MOVE_NONE &&
             tt_hit && tte.depth >= depth - 3 &&
             (tte.bound == BOUND_LOWER || tte.bound == BOUND_EXACT) &&
-            std::abs(tt_score) < MATE_IN_MAX_PLY && ply < MAX_PLY - 4) {
-            int s_beta = std::max(-MATE_IN_MAX_PLY + 1, tt_score - 2 * depth);
+            std::abs(tt_score) < TB_WIN_IN_MAX_PLY && ply < MAX_PLY - 4) {
+            int s_beta = std::max(-TB_WIN_IN_MAX_PLY + 1, tt_score - 2 * depth);
             int s_depth = (depth - 1) / 2;
 
             w.ss[ply].excluded_move = tt_move;
-            int s_score = alphabeta(w, pos, net, s_depth, ply, s_beta - 1, s_beta, true);
+            int s_score = alphabeta(w, pos, net, s_depth, ply, s_beta - 1, s_beta, true, cut_node);
             w.ss[ply].excluded_move = MOVE_NONE;
             if (w.time_up) return 0;
 
             if (s_score < s_beta) {
                 extension = 1;
+                if (!is_pv && s_score < s_beta - 20 && w.ss[ply].double_extensions <= 6) {
+                    extension = 2;
+                    ++w.ss[ply].double_extensions;
+                }
             } else if (s_beta >= beta) {
                 // Multi-Cut: alternative moves already beat beta
                 return s_beta;
+            } else if (tt_score >= beta) {
+                // Negative Extension: TT move is not singular and TT already indicates fail-high
+                extension = -1;
             }
         }
 
@@ -725,7 +781,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
         bool gives_check = pos.in_check();
 
         // Futility pruning on quiet non-checking moves at shallow depth
-        if (!is_root && legal_moves > 0 && best_score > -MATE_IN_MAX_PLY &&
+        if (!is_root && legal_moves > 0 && best_score > -TB_WIN_IN_MAX_PLY &&
             !is_pv && !in_chk && !gives_check && quiet && depth <= 6 &&
             static_eval + params_.futility_margin * depth <= alpha) {
             pos.unmake_move();
@@ -738,12 +794,12 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
         w.ss[ply].moved_piece = moved_piece;
 
         ++legal_moves;
-        int new_depth = depth - 1 + extension;
+        int new_depth = std::max(0, depth - 1 + extension);
         uint64_t nodes_before_move = w.local_nodes;
 
         int score = 0;
         if (legal_moves == 1) {
-            score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true);
+            score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true, is_pv ? false : !cut_node);
         } else {
             int reduction = 0;
             if (depth >= 3 && legal_moves >= 3 && quiet && !in_chk && !gives_check) {
@@ -752,21 +808,22 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
                 reduction = lmr_table_[d_idx][m_idx];
                 if (is_pv) reduction -= 1;
                 if (!improving) reduction += 1;
+                if (cut_node && !is_pv) reduction += 2;
                 int qh = quiet_history_score(w, us, moved_piece, m, ply);
                 reduction -= std::clamp(qh / 4096, -2, 2);
                 reduction = std::clamp(reduction, 0, std::max(0, new_depth - 1));
             }
 
-            // Reduced zero-window search
-            score = -alphabeta(w, pos, net, new_depth - reduction, ply + 1, -alpha - 1, -alpha, true);
+            // Reduced zero-window search (expecting child to be a cut node)
+            score = -alphabeta(w, pos, net, new_depth - reduction, ply + 1, -alpha - 1, -alpha, true, true);
 
             // Re-search at full depth if reduced search beat alpha
             if (score > alpha && reduction > 0) {
-                score = -alphabeta(w, pos, net, new_depth, ply + 1, -alpha - 1, -alpha, true);
+                score = -alphabeta(w, pos, net, new_depth, ply + 1, -alpha - 1, -alpha, true, !cut_node);
             }
             // Full PV re-search if zero-window beat alpha inside PV node
             if (score > alpha && score < beta) {
-                score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true);
+                score = -alphabeta(w, pos, net, new_depth, ply + 1, -beta, -alpha, true, false);
             }
         }
 
@@ -840,7 +897,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
 
         // Update Correction History on quiet/non-tactical outcomes
         bool best_is_quiet = (best_move == MOVE_NONE) || (!is_capture(best_move) && !is_promotion(best_move));
-        if (!in_chk && best_is_quiet && std::abs(best_score) < MATE_IN_MAX_PLY) {
+        if (!in_chk && best_is_quiet && std::abs(best_score) < TB_WIN_IN_MAX_PLY) {
             bool should_update =
                 (bound == BOUND_EXACT) ||
                 (bound == BOUND_LOWER && best_score > static_eval) ||
@@ -874,14 +931,14 @@ void Searcher::helper_loop(SearchWorker& w, Position pos, const NNUENetwork& net
         int beta = INF_SCORE;
         int delta = asp_base;
 
-        if (d >= 4 && std::abs(prev_score) < MATE_IN_MAX_PLY) {
+        if (d >= 4 && std::abs(prev_score) < TB_WIN_IN_MAX_PLY) {
             alpha = std::max(-INF_SCORE, prev_score - delta);
             beta = std::min(INF_SCORE, prev_score + delta);
         }
 
         int score = 0;
         while (true) {
-            score = alphabeta(w, pos, net, d, 0, alpha, beta, true);
+            score = alphabeta(w, pos, net, d, 0, alpha, beta, true, false);
             if (w.time_up || stop_flag_.load(std::memory_order_relaxed)) break;
 
             if (score <= alpha) {
@@ -900,15 +957,18 @@ void Searcher::helper_loop(SearchWorker& w, Position pos, const NNUENetwork& net
             }
         }
         w.nodes.store(w.local_nodes, std::memory_order_relaxed);
+        w.tb_hits.store(w.local_tb_hits, std::memory_order_relaxed);
         if (w.time_up || stop_flag_.load(std::memory_order_relaxed)) break;
         prev_score = score;
     }
     w.nodes.store(w.local_nodes, std::memory_order_relaxed);
+    w.tb_hits.store(w.local_tb_hits, std::memory_order_relaxed);
 }
 
 SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const SearchLimits& limits,
                               bool print_uci_info, std::ostream* out_stream, std::mutex* out_mtx) {
     init_lmr_table();
+    tb_max_pieces_ = syzygy::max_pieces();
     stop_flag_.store(false, std::memory_order_relaxed);
     max_nodes_ = limits.max_nodes;
     start_time_ = std::chrono::steady_clock::now();
@@ -983,6 +1043,26 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
     }
     res.best_move = legal[0];
 
+    // Native root Syzygy DTZ/WDL probe when piece count <= min(SyzygyProbeLimit, TB_LARGEST)
+    if (tb_max_pieces_ > 0 && !limits.infinite && pos.castling_rights() == NO_CASTLING &&
+        popcount(pos.pieces()) <= std::min(params_.syzygy_probe_limit, tb_max_pieces_)) {
+        Move tb_move = MOVE_NONE;
+        int tb_score = 0;
+        if (syzygy::probe_root(pos, tb_move, tb_score) && tb_move != MOVE_NONE) {
+            res.best_move = tb_move;
+            res.score = tb_score;
+            res.depth = 1;
+            res.nodes = 1;
+            res.tb_hits = 1;
+            res.elapsed_ms = 1;
+            if (print_uci_info) {
+                emit_line("info depth 1 score cp " + std::to_string(tb_score) +
+                          " nodes 1 nps 1000 tbhits 1 time 1 pv " + move_to_uci(tb_move));
+            }
+            return res;
+        }
+    }
+
     int max_d = std::clamp(limits.max_depth, 1, MAX_PLY - 1);
 
     // Spawn Lazy SMP helper workers when Threads > 1.
@@ -1010,14 +1090,14 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         int beta = INF_SCORE;
         int delta = params_.asp_window;
 
-        if (d >= 4 && std::abs(prev_score) < MATE_IN_MAX_PLY) {
+        if (d >= 4 && std::abs(prev_score) < TB_WIN_IN_MAX_PLY) {
             alpha = std::max(-INF_SCORE, prev_score - delta);
             beta = std::min(INF_SCORE, prev_score + delta);
         }
 
         int score = 0;
         while (true) {
-            score = alphabeta(main_w, pos, net, d, 0, alpha, beta, true);
+            score = alphabeta(main_w, pos, net, d, 0, alpha, beta, true, false);
             if (main_w.time_up) break;
 
             if (score <= alpha) {
@@ -1037,6 +1117,7 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         }
 
         main_w.nodes.store(main_w.local_nodes, std::memory_order_relaxed);
+        main_w.tb_hits.store(main_w.local_tb_hits, std::memory_order_relaxed);
         if (main_w.time_up) break;
 
         int prev_iter_score = prev_score;
@@ -1064,6 +1145,7 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
         int64_t elapsed = std::max<int64_t>(
             1, std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time_).count());
         uint64_t cur_nodes = (num_threads_ == 1) ? main_w.local_nodes : total_nodes();
+        uint64_t cur_tbhits = (num_threads_ == 1) ? main_w.local_tb_hits : total_tb_hits();
         uint64_t nps = (cur_nodes * 1000ULL) / static_cast<uint64_t>(elapsed);
 
         if (print_uci_info) {
@@ -1076,8 +1158,11 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
                 line += " score cp " + std::to_string(score);
             }
             line += " nodes " + std::to_string(cur_nodes) +
-                    " nps " + std::to_string(nps) +
-                    " time " + std::to_string(elapsed) +
+                    " nps " + std::to_string(nps);
+            if (cur_tbhits > 0) {
+                line += " tbhits " + std::to_string(cur_tbhits);
+            }
+            line += " time " + std::to_string(elapsed) +
                     " pv " + move_to_uci(res.best_move);
             emit_line(line);
         }
@@ -1112,10 +1197,13 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
 
     auto end = std::chrono::steady_clock::now();
     uint64_t final_nodes = 0;
+    uint64_t final_tbhits = 0;
     for (const auto& w : workers_) {
         final_nodes += w->local_nodes;
+        final_tbhits += w->local_tb_hits;
     }
     res.nodes = final_nodes;
+    res.tb_hits = final_tbhits;
     res.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start_time_).count();
     return res;
 }

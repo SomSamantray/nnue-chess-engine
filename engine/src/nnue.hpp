@@ -35,24 +35,56 @@ struct NNUEHeaderV2 {
     uint32_t payload_crc32;
 };
 
+struct NNUEHeaderV4 {
+    char magic[8];
+    uint32_t version;
+    uint32_t input_size;
+    uint32_t king_buckets;
+    uint32_t hidden_size;
+    uint32_t l2_size;
+    uint32_t l3_size;
+    uint32_t output_buckets;
+    uint32_t qa;
+    uint32_t q1;
+    uint32_t q2;
+    uint32_t q3;
+    uint32_t scale;
+    uint32_t payload_crc32;
+};
+
 static_assert(sizeof(NNUEHeader) == 36, "NNUEHeader must be 36 bytes");
 static_assert(sizeof(NNUEHeaderV2) == 44, "NNUEHeaderV2 must be 44 bytes");
+static_assert(sizeof(NNUEHeaderV4) == 60, "NNUEHeaderV4 must be 60 bytes");
 
 constexpr uint32_t NNUE_VERSION = 1;
 constexpr uint32_t NNUE_V2_VERSION = 2;
 constexpr uint32_t NNUE_V3_VERSION = 3;
+constexpr uint32_t NNUE_V4_VERSION = 4;
 constexpr int NNUE_INPUT_SIZE = 768;
 constexpr int NNUE_HIDDEN_SIZE = 512;
 constexpr int NNUE_V2_KING_BUCKETS = 8;
 constexpr int NNUE_V3_KING_BUCKETS = 16;
+constexpr int NNUE_V4_KING_BUCKETS = 16;
 constexpr int NNUE_MAX_KING_BUCKETS = 16;
 constexpr int NNUE_V2_HIDDEN_SIZE = 1024;
 constexpr int NNUE_V3_HIDDEN_SIZE = 1024;
+constexpr int NNUE_V4_HIDDEN_SIZE = 1024;
+constexpr int NNUE_V4_L2_SIZE = 16;
+constexpr int NNUE_V4_L3_SIZE = 32;
+constexpr int NNUE_V4_MAX_L2_SIZE = 64;
+constexpr int NNUE_V4_MAX_L3_SIZE = 64;
 constexpr int NNUE_V2_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_V3_OUTPUT_BUCKETS = 8;
+constexpr int NNUE_V4_OUTPUT_BUCKETS = 8;
 constexpr int NNUE_MAX_HIDDEN_SIZE = 1024;
 constexpr int NNUE_QA = 255;
 constexpr int NNUE_QB = 64;
+constexpr int NNUE_V4_Q1 = 64;
+constexpr int NNUE_V4_Q2 = 64;
+constexpr int NNUE_V4_Q3 = 64;
+constexpr int64_t NNUE_V4_L1_SCALE = 127 * NNUE_V4_Q1;  // 8128
+constexpr int64_t NNUE_V4_L2_SCALE = 126 * NNUE_V4_Q2;  // 8064
+constexpr int64_t NNUE_V4_L3_SCALE = 124 * NNUE_V4_Q3;  // 7936
 constexpr int NNUE_SCALE = 400;
 
 // 8 horizontal-symmetric king buckets (perspective-oriented: a1=0 .. h8=63).
@@ -100,7 +132,7 @@ inline int nnue_v3_king_bucket(Color perspective, Square king_sq) {
 }
 
 inline int nnue_king_bucket(uint32_t version, Color perspective, Square king_sq) {
-    if (version == NNUE_V3_VERSION) return nnue_v3_king_bucket(perspective, king_sq);
+    if (version >= NNUE_V3_VERSION) return nnue_v3_king_bucket(perspective, king_sq);
     if (version == NNUE_V2_VERSION) return nnue_v2_king_bucket(perspective, king_sq);
     return 0;
 }
@@ -163,6 +195,8 @@ public:
     bool is_loaded() const { return loaded_; }
     uint32_t version() const { return version_; }
     int hidden_size() const { return hidden_size_; }
+    int l2_size() const { return l2_size_; }
+    int l3_size() const { return l3_size_; }
     int king_buckets() const { return king_buckets_; }
     int output_buckets() const { return output_buckets_; }
     const std::string& loaded_path() const { return loaded_path_; }
@@ -177,6 +211,8 @@ public:
     void update_accumulator(const NNUEAccumulator& prev, NNUEAccumulator& next,
                             const Position& pos, const DirtyList& dirty) const;
     int evaluate_accumulator(const NNUEAccumulator& acc, Color stm) const;
+    int evaluate_v4_scalar_reference(const NNUEAccumulator& acc, Color stm) const;
+    void measure_v4_nnz_stats(const Position& pos, int& nnz_chunks, int& total_chunks) const;
     int evaluate_position(const Position& pos) const;
 
 private:
@@ -184,11 +220,14 @@ private:
     void sub_feature(int16_t* acc, int feature_idx) const;
     void sub_add_feature(const int16_t* prev, int16_t* next, int sub_idx, int add_idx) const;
     void sub_sub_add_feature(const int16_t* prev, int16_t* next, int sub1, int sub2, int add1) const;
+    int evaluate_v4_accumulator(const NNUEAccumulator& acc, Color stm) const;
 
     bool loaded_ = false;
     bool fast_i16_out_ = false;
     uint32_t version_ = NNUE_VERSION;
     int hidden_size_ = NNUE_HIDDEN_SIZE;
+    int l2_size_ = 0;
+    int l3_size_ = 0;
     int king_buckets_ = 1;
     int output_buckets_ = 1;
     std::string loaded_path_;
@@ -196,6 +235,13 @@ private:
     std::array<int16_t, NNUE_MAX_HIDDEN_SIZE> ft_bias_{};
     std::vector<int16_t> out_weights_;  // V1/V2: [output_buckets * 2 * H], V3 pairwise: [output_buckets * H]
     std::vector<int32_t> out_bias_;     // [output_buckets]
+    // NNUEV4 pure-integer deep head weights (packed for 4-byte SDOT chunks)
+    std::vector<int8_t> v4_l1_packed_;   // [output_buckets * (H/4) * L2 * 4]
+    std::vector<int32_t> v4_l1_bias_;    // [output_buckets * L2]
+    std::vector<int8_t> v4_l2_packed_;   // [output_buckets * (L2/4) * L3 * 4]
+    std::vector<int32_t> v4_l2_bias_;    // [output_buckets * L3]
+    std::vector<int8_t> v4_l3_weights_;  // [output_buckets * L3]
+    std::vector<int32_t> v4_l3_bias_;    // [output_buckets]
 };
 
 class NNUEStack {

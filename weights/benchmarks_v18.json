@@ -1,0 +1,101 @@
+{
+  "release": "v18 (v4.0.0)",
+  "date": "2026-12-13",
+  "selected_production_network": "weights/best_v3.nnue",
+  "selection_rationale": "At ARM64-calibrated LTC (60+0.6, --new-tc-scale 0.9082), best_v4.nnue and best_v3.nnue scored dead even after 100 games (-3.47 +/- 38.06 Elo, 29W-41D-30L) because best_v3.nnue runs +33.6% faster on Oracle ARM64 Neoverse-N1 (816,553 vs 611,271 nps). Shipped v18 engine + best_v3.nnue on upgraded 2-core / 12 GB Oracle VPS (Threads=2, Hash=2048, native 5-piece Syzygy); best_v4.nnue and all 10.09B training checkpoints are preserved and released under v4.0.0.",
+  "nnue_v4_training": {
+    "architecture": "768x16 -> 1024 -> 16 -> 32 -> 1 + L1 skip (8 output buckets, CRC32-verified 60-byte NNUEV4 header)",
+    "gpu": "Google Colab NVIDIA L4 (destroyed & double-verified 0 active sessions)",
+    "corpus": {
+      "lc0_test80_2024_positions": 720000000,
+      "s2_iter_1_to_3_positions": 1340000000,
+      "unique_interleaved_positions": 2060000000,
+      "total_trained_positions": 10094080000
+    },
+    "superbatches": 1010,
+    "batches_per_superbatch": 610,
+    "batch_size": 16384,
+    "total_training_time": "1h 39m 17s",
+    "throughput_pos_per_sec": 1700000,
+    "final_running_loss": 0.016839,
+    "export_bytes": 25304924,
+    "python_to_cpp_max_diff_cp": 0,
+    "nnuestats_nnz_chunks": "1745/3072",
+    "nnuestats_density_pct": 56.8034
+  },
+  "bench_11_idle": {
+    "oracle_arm64_neoverse_n1_1core_gcc11_pgo": {
+      "v18_best_v4_nps": 611271,
+      "v18_best_v4_ms": 1581,
+      "v18_best_v4_nodes": 966420,
+      "v18_best_v3_nps": 816553,
+      "v18_best_v3_ms": 1121,
+      "v18_best_v3_nodes": 915357,
+      "v8_best_v3_nps": 853342,
+      "v8_best_v3_ms": 909,
+      "v8_best_v3_nodes": 775688
+    },
+    "apple_silicon_pgo": {
+      "v18_best_v4_nps": 1502986,
+      "v18_best_v4_ms": 643,
+      "v18_best_v3_nps": 1823420,
+      "v18_best_v3_ms": 502,
+      "v8_best_v3_nps": 1762927,
+      "v8_best_v3_ms": 440
+    },
+    "arm64_tc_scale_v4_vs_v3": 0.9082
+  },
+  "matches": {
+    "u6_stc_sprt_v18_vs_v8_best_v3": {
+      "tc": "10+0.1",
+      "games": 800,
+      "wins": 248,
+      "draws": 348,
+      "losses": 204,
+      "elo": 19.13,
+      "elo_err": 15.73,
+      "nelo": 29.35,
+      "llr": 1.60,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "u5_syzygy_endgame_50_tables": {
+      "tc": "10+0.1",
+      "games": 80,
+      "wins": 21,
+      "draws": 39,
+      "losses": 20,
+      "elo": 4.34,
+      "elo_err": 8.41,
+      "crashes": 0,
+      "forfeits": 0,
+      "oracle_vps_d12_cold_ms": 44,
+      "oracle_vps_d12_warm_ms": 27,
+      "oracle_vps_d12_tbhits": 623
+    },
+    "stc_sanity_v18_v4_vs_v3": {
+      "tc": "10+0.1",
+      "games": 100,
+      "wins": 29,
+      "draws": 45,
+      "losses": 26,
+      "elo": 10.43,
+      "elo_err": 42.68,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "ltc_arm64_calibrated_v18_v4_vs_v3": {
+      "tc": "60+0.6",
+      "new_tc_scale": 0.9082,
+      "games": 100,
+      "wins": 29,
+      "draws": 41,
+      "losses": 30,
+      "elo": -3.47,
+      "elo_err": 38.06,
+      "llr": -0.17,
+      "crashes": 0,
+      "forfeits": 0
+    }
+  }
+}
