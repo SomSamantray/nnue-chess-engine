@@ -37,6 +37,7 @@ struct UndoState {
     uint64_t pawn_hash = 0;
     uint64_t non_pawn_hash[2] = {0, 0};
     uint64_t minor_hash = 0;
+    uint64_t major_hash = 0;
 };
 
 class Position {
@@ -74,6 +75,7 @@ public:
     uint64_t pawn_hash() const { return pawn_hash_; }
     uint64_t non_pawn_hash(Color c) const { return non_pawn_hash_[static_cast<uint8_t>(c)]; }
     uint64_t minor_hash() const { return minor_hash_; }
+    uint64_t major_hash() const { return major_hash_; }
 
     bool is_pseudo_legal(Move m) const;
 
@@ -96,6 +98,7 @@ public:
     uint64_t compute_pawn_hash_from_scratch() const;
     uint64_t compute_non_pawn_hash_from_scratch(Color c) const;
     uint64_t compute_minor_hash_from_scratch() const;
+    uint64_t compute_major_hash_from_scratch() const;
     size_t history_size() const { return history_.size(); }
 
 private:
@@ -117,6 +120,7 @@ private:
     uint64_t pawn_hash_ = 0;
     std::array<uint64_t, 2> non_pawn_hash_{};
     uint64_t minor_hash_ = 0;
+    uint64_t major_hash_ = 0;
     std::vector<UndoState> history_;
 };
 

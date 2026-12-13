@@ -108,6 +108,7 @@ void Position::clear() {
     pawn_hash_ = 0;
     non_pawn_hash_ = {0, 0};
     minor_hash_ = 0;
+    major_hash_ = 0;
     history_.clear();
 }
 
@@ -127,6 +128,9 @@ void Position::put_piece(Piece p, Square s) {
         non_pawn_hash_[c] ^= zp;
         if (pt == KNIGHT || pt == BISHOP || pt == KING) {
             minor_hash_ ^= zp;
+        }
+        if (pt == ROOK || pt == QUEEN || pt == KING) {
+            major_hash_ ^= zp;
         }
     }
 }
@@ -148,6 +152,9 @@ void Position::remove_piece(Square s) {
         non_pawn_hash_[c] ^= zp;
         if (pt == KNIGHT || pt == BISHOP || pt == KING) {
             minor_hash_ ^= zp;
+        }
+        if (pt == ROOK || pt == QUEEN || pt == KING) {
+            major_hash_ ^= zp;
         }
     }
 }
@@ -180,6 +187,16 @@ uint64_t Position::compute_non_pawn_hash_from_scratch(Color c) const {
 uint64_t Position::compute_minor_hash_from_scratch() const {
     uint64_t h = 0;
     Bitboard bb = pieces(KNIGHT) | pieces(BISHOP) | pieces(KING);
+    while (bb) {
+        Square s = pop_lsb(bb);
+        h ^= Z_PIECE[static_cast<uint8_t>(board_[s])][s];
+    }
+    return h;
+}
+
+uint64_t Position::compute_major_hash_from_scratch() const {
+    uint64_t h = 0;
+    Bitboard bb = pieces(ROOK) | pieces(QUEEN) | pieces(KING);
     while (bb) {
         Square s = pop_lsb(bb);
         h ^= Z_PIECE[static_cast<uint8_t>(board_[s])][s];
@@ -328,6 +345,7 @@ bool Position::set_fen(std::string_view fen) {
     tmp.non_pawn_hash_[WHITE] = tmp.compute_non_pawn_hash_from_scratch(WHITE);
     tmp.non_pawn_hash_[BLACK] = tmp.compute_non_pawn_hash_from_scratch(BLACK);
     tmp.minor_hash_ = tmp.compute_minor_hash_from_scratch();
+    tmp.major_hash_ = tmp.compute_major_hash_from_scratch();
     *this = std::move(tmp);
     return true;
 }
@@ -498,6 +516,7 @@ void Position::make_move(Move m, DirtyList* dirty) {
     undo.non_pawn_hash[0] = non_pawn_hash_[0];
     undo.non_pawn_hash[1] = non_pawn_hash_[1];
     undo.minor_hash = minor_hash_;
+    undo.major_hash = major_hash_;
 
     Square from = move_from(m);
     Square to = move_to(m);
@@ -634,6 +653,7 @@ void Position::unmake_move() {
     non_pawn_hash_[0] = undo.non_pawn_hash[0];
     non_pawn_hash_[1] = undo.non_pawn_hash[1];
     minor_hash_ = undo.minor_hash;
+    major_hash_ = undo.major_hash;
 }
 
 void Position::make_null_move() {
@@ -648,6 +668,7 @@ void Position::make_null_move() {
     undo.non_pawn_hash[0] = non_pawn_hash_[0];
     undo.non_pawn_hash[1] = non_pawn_hash_[1];
     undo.minor_hash = minor_hash_;
+    undo.major_hash = major_hash_;
     history_.push_back(undo);
 
     if (ep_sq_ != NO_SQ) {
@@ -673,6 +694,7 @@ void Position::unmake_null_move() {
     non_pawn_hash_[0] = undo.non_pawn_hash[0];
     non_pawn_hash_[1] = undo.non_pawn_hash[1];
     minor_hash_ = undo.minor_hash;
+    major_hash_ = undo.major_hash;
 }
 
 bool Position::is_repetition(int search_ply) const {
