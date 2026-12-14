@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+EVAL_DIR = Path(__file__).resolve().parents[1]
+if str(EVAL_DIR) not in sys.path:
+    sys.path.insert(0, str(EVAL_DIR))
 
 from datagen_selfplay import decode_bullet_record, run_datagen, validate_bullet_data_file
 
