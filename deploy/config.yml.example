@@ -17,7 +17,7 @@ engine:
         - "__POLYGLOT_BOOK__"
     min_weight: 1
     selection: "weighted_random"
-    max_depth: 16
+    max_depth: __POLYGLOT_MAX_DEPTH__
   online_moves:
     max_out_of_book_moves: 10
     max_retries: 2
@@ -42,6 +42,7 @@ engine:
     SyzygyPath: "__ENGINE_SYZYGY_PATH__"
     SyzygyProbeDepth: 1
     SyzygyProbeLimit: __SYZYGY_PROBE_LIMIT__
+    Contempt: __ENGINE_CONTEMPT__
   silence_stderr: false
 
 abort_time: 20

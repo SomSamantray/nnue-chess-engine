@@ -73,6 +73,7 @@ struct SearchParams {
     int corr_update_max = 127;    // Corrhist update weight cap
     int syzygy_probe_depth = 1;   // Minimum depth for interior Syzygy WDL probing
     int syzygy_probe_limit = 5;   // Maximum piece count for Syzygy probing
+    int contempt = 0;             // Draw-avoidance bias in centipawns (-100..+100; 0 = neutral)
 };
 
 struct SearchLimits {
@@ -181,6 +182,10 @@ private:
     int apply_corrhist(const SearchWorker& w, const Position& pos, int raw_eval, int ply) const;
     void update_corrhist(SearchWorker& w, const Position& pos, int diff, int depth, int ply);
     void check_limits(SearchWorker& w);
+    int draw_score(Color stm) const {
+        if (params_.contempt == 0) return 0;
+        return (stm == root_color_) ? -params_.contempt : params_.contempt;
+    }
     int64_t elapsed_ms() const;
     uint64_t total_nodes() const;
     uint64_t total_tb_hits() const;
@@ -191,6 +196,7 @@ private:
     std::vector<std::unique_ptr<SearchWorker>> workers_;
     int num_threads_ = 1;
     SearchParams params_{};
+    Color root_color_ = WHITE;
     std::array<std::array<int, MAX_MOVES>, MAX_PLY> lmr_table_{};
 
     std::atomic<bool> stop_flag_{false};
