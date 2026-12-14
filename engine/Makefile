@@ -1,6 +1,7 @@
 CXX ?= clang++
 LTO ?= 1
 PGO_EVAL ?= $(wildcard ../weights/best_v3.nnue)
+PGO_EVAL_SMALL ?=
 PGO_DEPTH ?= 11
 
 IS_CLANG := $(findstring clang,$(shell $(CXX) --version 2>&1 | head -n 1))
@@ -47,7 +48,7 @@ endif
 
 BUILD_DIR := build
 CORE_SRCS := src/bitboard.cpp src/position.cpp src/movegen.cpp
-ENGINE_SRCS := $(CORE_SRCS) src/nnue.cpp src/eval.cpp src/syzygy.cpp src/search.cpp src/uci.cpp
+ENGINE_SRCS := $(CORE_SRCS) src/nnue.cpp src/eval.cpp src/syzygy.cpp src/search.cpp src/datagen.cpp src/uci.cpp
 FATHOM_SRC := third_party/fathom/tbprobe.c
 FATHOM_OBJ := $(BUILD_DIR)/tbprobe.o
 FATHOM_OBJ_SAN := $(BUILD_DIR)/tbprobe_san.o
@@ -77,12 +78,12 @@ pgo: $(ENGINE_SRCS) src/main.cpp $(FATHOM_OBJ) | $(BUILD_DIR)
 	mkdir -p $(BUILD_DIR)/pgo
 ifneq ($(IS_CLANG),)
 	$(CXX) $(CXXFLAGS_RELEASE) -fprofile-instr-generate=$(BUILD_DIR)/pgo/default.profraw $(ENGINE_SRCS) src/main.cpp $(FATHOM_OBJ) -o $(BUILD_DIR)/nnue-chess-pgo-gen
-	@{ $(if $(PGO_EVAL),echo "setoption name EvalFile value $(PGO_EVAL)";) echo "bench $(PGO_DEPTH)"; echo "quit"; } | ./$(BUILD_DIR)/nnue-chess-pgo-gen
+	@{ $(if $(PGO_EVAL),echo "setoption name EvalFile value $(PGO_EVAL)";) $(if $(PGO_EVAL_SMALL),echo "setoption name EvalFileSmall value $(PGO_EVAL_SMALL)";) echo "bench $(PGO_DEPTH)"; echo "quit"; } | ./$(BUILD_DIR)/nnue-chess-pgo-gen
 	@PROFDATA="$$(command -v llvm-profdata || xcrun --find llvm-profdata)" && "$$PROFDATA" merge -output=$(BUILD_DIR)/pgo/merged.profdata $(BUILD_DIR)/pgo/default.profraw
 	$(CXX) $(CXXFLAGS_RELEASE) -fprofile-instr-use=$(BUILD_DIR)/pgo/merged.profdata $(ENGINE_SRCS) src/main.cpp $(FATHOM_OBJ) -o $(BUILD_DIR)/nnue-chess
 else
 	$(CXX) $(CXXFLAGS_RELEASE) -fprofile-generate=$(BUILD_DIR)/pgo $(ENGINE_SRCS) src/main.cpp $(FATHOM_OBJ) -o $(BUILD_DIR)/nnue-chess-pgo-gen
-	@{ $(if $(PGO_EVAL),echo "setoption name EvalFile value $(PGO_EVAL)";) echo "bench $(PGO_DEPTH)"; echo "quit"; } | ./$(BUILD_DIR)/nnue-chess-pgo-gen
+	@{ $(if $(PGO_EVAL),echo "setoption name EvalFile value $(PGO_EVAL)";) $(if $(PGO_EVAL_SMALL),echo "setoption name EvalFileSmall value $(PGO_EVAL_SMALL)";) echo "bench $(PGO_DEPTH)"; echo "quit"; } | ./$(BUILD_DIR)/nnue-chess-pgo-gen
 	$(CXX) $(CXXFLAGS_RELEASE) -fprofile-use=$(BUILD_DIR)/pgo -fprofile-correction -Wno-missing-profile $(ENGINE_SRCS) src/main.cpp $(FATHOM_OBJ) -o $(BUILD_DIR)/nnue-chess
 endif
 	rm -rf $(BUILD_DIR)/pgo $(BUILD_DIR)/nnue-chess-pgo-gen

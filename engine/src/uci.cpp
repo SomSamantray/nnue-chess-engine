@@ -1,4 +1,5 @@
 #include "uci.hpp"
+#include "datagen.hpp"
 #include "eval.hpp"
 #include "movegen.hpp"
 #include "syzygy.hpp"
@@ -10,6 +11,67 @@
 namespace nnue_chess {
 
 namespace {
+
+struct SearchSpinOpt {
+    const char* name;
+    int SearchParams::* field;
+    int def_val;
+    int min_val;
+    int max_val;
+};
+
+static constexpr SearchSpinOpt SEARCH_SPIN_OPTS[] = {
+    {"RFPMargin", &SearchParams::rfp_margin, 83, 30, 250},
+    {"RFPTtPvBonus", &SearchParams::rfp_ttpv_bonus, 35, 0, 120},
+    {"RFPMaxDepth", &SearchParams::rfp_max_depth, 6, 3, 10},
+    {"RazoringMargin", &SearchParams::razoring_margin, 277, 100, 600},
+    {"NMPBaseRed", &SearchParams::nmp_base_red, 3, 1, 5},
+    {"NMPDepthDiv", &SearchParams::nmp_depth_div, 4, 2, 8},
+    {"NMPEvalDiv", &SearchParams::nmp_eval_div, 200, 80, 400},
+    {"ProbCutMargin", &SearchParams::probcut_margin, 201, 80, 450},
+    {"ProbCutMinDepth", &SearchParams::probcut_min_depth, 5, 3, 8},
+    {"DeltaMargin", &SearchParams::delta_margin, 205, 50, 500},
+    {"FutilityMargin", &SearchParams::futility_margin, 122, 40, 300},
+    {"FutilityMaxDepth", &SearchParams::futility_max_depth, 6, 3, 10},
+    {"LMPBase", &SearchParams::lmp_base, 3, 1, 10},
+    {"LMPMaxDepth", &SearchParams::lmp_max_depth, 4, 2, 8},
+    {"QuietSEEMargin", &SearchParams::quiet_see_margin, 50, 15, 120},
+    {"CapSEEMargin", &SearchParams::cap_see_margin, 86, 30, 200},
+    {"IIRMinDepth", &SearchParams::iir_min_depth, 4, 2, 8},
+    {"LMRBase", &SearchParams::lmr_base, 75, 0, 200},
+    {"LMRDiv", &SearchParams::lmr_div, 226, 100, 400},
+    {"LMRPvRed", &SearchParams::lmr_pv_red, 1024, 256, 2048},
+    {"LMRTtPvRed", &SearchParams::lmr_ttpv_red, 498, 0, 1536},
+    {"LMRNonImprov", &SearchParams::lmr_non_improv, 1030, 256, 2048},
+    {"LMRCutNode", &SearchParams::lmr_cutnode, 2056, 512, 3072},
+    {"LMRTtCap", &SearchParams::lmr_tt_cap, 1000, 0, 2048},
+    {"LMRHistDiv", &SearchParams::lmr_hist_div, 4136, 1500, 12000},
+    {"LMRDeeperBase", &SearchParams::lmr_deeper_base, 62, 15, 150},
+    {"LMRDeeperMult", &SearchParams::lmr_deeper_mult, 2, 0, 8},
+    {"HindsightSwing", &SearchParams::hindsight_swing, 121, 40, 300},
+    {"HindsightMinRed", &SearchParams::hindsight_min_red, 3, 2, 6},
+    {"SEMinDepth", &SearchParams::se_min_depth, 8, 5, 12},
+    {"SEDepthMult", &SearchParams::se_depth_mult, 2, 1, 4},
+    {"SEDoubleMargin", &SearchParams::se_double_margin, 20, 5, 80},
+    {"AspWindow", &SearchParams::asp_window, 35, 10, 150},
+    {"CorrHistWeight", &SearchParams::corrhist_weight, 128, 32, 256},
+    {"PawnCorrWeight", &SearchParams::pawn_corr_weight, 29, 5, 64},
+    {"NonPawnCorrWeight", &SearchParams::nonpawn_corr_weight, 18, 4, 48},
+    {"MinorCorrWeight", &SearchParams::minor_corr_weight, 12, 0, 40},
+    {"MajorCorrWeight", &SearchParams::major_corr_weight, 12, 0, 40},
+    {"Cont1CorrWeight", &SearchParams::cont1_corr_weight, 8, 0, 32},
+    {"Cont2CorrWeight", &SearchParams::cont2_corr_weight, 6, 0, 32},
+    {"Cont1HistWeight", &SearchParams::cont1_hist_weight, 128, 32, 256},
+    {"Cont2HistWeight", &SearchParams::cont2_hist_weight, 124, 32, 256},
+    {"Cont4HistWeight", &SearchParams::cont4_hist_weight, 64, 0, 192},
+    {"HistBonusQuad", &SearchParams::hist_bonus_quad, 16, 4, 40},
+    {"HistBonusLin", &SearchParams::hist_bonus_lin, 33, 0, 100},
+    {"HistBonusMax", &SearchParams::hist_bonus_max, 2033, 600, 4000},
+    {"TTCutoffQuad", &SearchParams::tt_cutoff_quad, 9, 2, 24},
+    {"TTCutoffMax", &SearchParams::tt_cutoff_max, 993, 300, 2500},
+    {"CapHistDiv", &SearchParams::caphist_div, 8, 2, 32},
+    {"CorrUpdateMax", &SearchParams::corr_update_max, 127, 32, 200},
+};
 
 std::vector<std::string> tokenize(const std::string& line) {
     std::vector<std::string> tokens;
@@ -139,28 +201,6 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
                 out << "info string Loaded NNUE EvalFile: " << value << "\n" << std::flush;
             }
         }
-    } else if (name == "RFPMargin" && parse_i64(value, ival)) {
-        searcher_.params().rfp_margin = static_cast<int>(std::clamp<int64_t>(ival, 30, 250));
-    } else if (name == "NMPBaseRed" && parse_i64(value, ival)) {
-        searcher_.params().nmp_base_red = static_cast<int>(std::clamp<int64_t>(ival, 1, 5));
-    } else if (name == "LMRBase" && parse_i64(value, ival)) {
-        searcher_.params().lmr_base = static_cast<int>(std::clamp<int64_t>(ival, 0, 200));
-    } else if (name == "LMRDiv" && parse_i64(value, ival)) {
-        searcher_.params().lmr_div = static_cast<int>(std::clamp<int64_t>(ival, 100, 400));
-    } else if (name == "AspWindow" && parse_i64(value, ival)) {
-        searcher_.params().asp_window = static_cast<int>(std::clamp<int64_t>(ival, 10, 150));
-    } else if (name == "DeltaMargin" && parse_i64(value, ival)) {
-        searcher_.params().delta_margin = static_cast<int>(std::clamp<int64_t>(ival, 50, 500));
-    } else if (name == "FutilityMargin" && parse_i64(value, ival)) {
-        searcher_.params().futility_margin = static_cast<int>(std::clamp<int64_t>(ival, 40, 300));
-    } else if (name == "RazoringMargin" && parse_i64(value, ival)) {
-        searcher_.params().razoring_margin = static_cast<int>(std::clamp<int64_t>(ival, 100, 600));
-    } else if (name == "ProbCutMargin" && parse_i64(value, ival)) {
-        searcher_.params().probcut_margin = static_cast<int>(std::clamp<int64_t>(ival, 80, 450));
-    } else if (name == "LMPBase" && parse_i64(value, ival)) {
-        searcher_.params().lmp_base = static_cast<int>(std::clamp<int64_t>(ival, 1, 10));
-    } else if (name == "CorrHistWeight" && parse_i64(value, ival)) {
-        searcher_.params().corrhist_weight = static_cast<int>(std::clamp<int64_t>(ival, 32, 256));
     } else if (name == "SyzygyPath") {
         bool ok = syzygy::init(value);
         std::lock_guard<std::mutex> lock(out_mtx_);
@@ -171,12 +211,37 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
         } else {
             out << "info string SyzygyPath initialized with 0 tables: " << value << "\n" << std::flush;
         }
+    } else if (name == "EvalFileSmall") {
+        if (value.empty() || value == "<empty>") {
+            net_.unload_small();
+            std::lock_guard<std::mutex> lock(out_mtx_);
+            out << "info string Cleared EvalFileSmall\n" << std::flush;
+        } else {
+            std::string err;
+            bool ok = net_.load_small_from_file(value, &err);
+            std::lock_guard<std::mutex> lock(out_mtx_);
+            if (ok) {
+                out << "info string Loaded NNUE EvalFileSmall: " << value << "\n" << std::flush;
+            } else {
+                out << "info string EvalFileSmall load failed: " << err << "\n" << std::flush;
+            }
+        }
+    } else if (name == "DualNetThreshold" && parse_i64(value, ival)) {
+        net_.set_dual_threshold(static_cast<int>(std::clamp<int64_t>(ival, 0, 4000)));
     } else if (name == "Ponder") {
         ponder_enabled_ = (value == "true" || value == "1");
     } else if (name == "SyzygyProbeDepth" && parse_i64(value, ival)) {
         searcher_.params().syzygy_probe_depth = static_cast<int>(std::clamp<int64_t>(ival, 1, 100));
     } else if (name == "SyzygyProbeLimit" && parse_i64(value, ival)) {
         searcher_.params().syzygy_probe_limit = static_cast<int>(std::clamp<int64_t>(ival, 0, 7));
+    } else if (parse_i64(value, ival)) {
+        for (const auto& opt : SEARCH_SPIN_OPTS) {
+            if (name == opt.name) {
+                searcher_.params().*(opt.field) =
+                    static_cast<int>(std::clamp<int64_t>(ival, opt.min_val, opt.max_val));
+                break;
+            }
+        }
     }
 }
 
@@ -271,21 +336,16 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "option name Threads type spin default 1 min 1 max 64\n"
             << "option name Ponder type check default false\n"
             << "option name EvalFile type string default <empty>\n"
+            << "option name EvalFileSmall type string default <empty>\n"
+            << "option name DualNetThreshold type spin default " << NNUE_DEFAULT_DUAL_THRESHOLD << " min 0 max 4000\n"
             << "option name SyzygyPath type string default <empty>\n"
             << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
-            << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n"
-            << "option name RFPMargin type spin default 85 min 30 max 250\n"
-            << "option name NMPBaseRed type spin default 3 min 1 max 5\n"
-            << "option name LMRBase type spin default 75 min 0 max 200\n"
-            << "option name LMRDiv type spin default 225 min 100 max 400\n"
-            << "option name AspWindow type spin default 35 min 10 max 150\n"
-            << "option name DeltaMargin type spin default 200 min 50 max 500\n"
-            << "option name FutilityMargin type spin default 120 min 40 max 300\n"
-            << "option name RazoringMargin type spin default 280 min 100 max 600\n"
-            << "option name ProbCutMargin type spin default 200 min 80 max 450\n"
-            << "option name LMPBase type spin default 3 min 1 max 10\n"
-            << "option name CorrHistWeight type spin default 128 min 32 max 256\n"
-            << "uciok\n"
+            << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n";
+        for (const auto& opt : SEARCH_SPIN_OPTS) {
+            out << "option name " << opt.name << " type spin default " << opt.def_val
+                << " min " << opt.min_val << " max " << opt.max_val << "\n";
+        }
+        out << "uciok\n"
             << std::flush;
     } else if (cmd == "ucinewgame") {
         stop_and_join();
@@ -356,8 +416,8 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
     } else if (cmd == "nnuestats") {
         stop_and_join();
         std::lock_guard<std::mutex> lock(out_mtx_);
-        if (!net_.is_loaded() || net_.version() != NNUE_V4_VERSION) {
-            out << "nnuestats version " << (net_.is_loaded() ? net_.version() : 0) << " (NNUEV4 not loaded)\n" << std::flush;
+        if (!net_.is_loaded() || net_.version() < NNUE_V4_VERSION) {
+            out << "nnuestats version " << (net_.is_loaded() ? net_.version() : 0) << " (NNUEV4/V5 not loaded)\n" << std::flush;
         } else {
             static constexpr const char* STATS_FENS[12] = {
                 "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -375,6 +435,7 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             };
             int sum_nnz = 0;
             int sum_tot = 0;
+            int small_routed = 0;
             for (const char* fen : STATS_FENS) {
                 Position bp;
                 bp.set_fen(fen);
@@ -382,13 +443,58 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
                 net_.measure_v4_nnz_stats(bp, nnz, tot);
                 sum_nnz += nnz;
                 sum_tot += tot;
+                if (net_.has_small() && nnue_simple_material_diff(bp) >= net_.dual_threshold()) {
+                    ++small_routed;
+                }
             }
             double pct = sum_tot > 0 ? (100.0 * static_cast<double>(sum_nnz) / static_cast<double>(sum_tot)) : 0.0;
-            out << "nnuestats version 4 hidden " << net_.hidden_size()
+            out << "nnuestats version " << net_.version()
+                << " king_buckets " << net_.king_buckets()
+                << " hidden " << net_.hidden_size()
                 << " l2 " << net_.l2_size() << " l3 " << net_.l3_size()
                 << " nnz_chunks " << sum_nnz << "/" << sum_tot
-                << " density_pct " << pct << "\n" << std::flush;
+                << " density_pct " << pct;
+            if (net_.has_small()) {
+                out << " dual_small_hidden " << net_.small().hidden_size()
+                    << " dual_threshold " << net_.dual_threshold()
+                    << " dual_small_routed " << small_routed << "/12";
+            }
+            out << "\n" << std::flush;
         }
+    } else if (cmd == "datagen") {
+        stop_and_join();
+        DatagenConfig dcfg;
+        int64_t ival = 0;
+        for (size_t i = 1; i + 1 < tokens.size(); ++i) {
+            if (tokens[i] == "positions" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.target_positions = static_cast<uint64_t>(std::max<int64_t>(1, ival));
+                ++i;
+            } else if (tokens[i] == "games" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.max_games = static_cast<uint64_t>(std::max<int64_t>(0, ival));
+                ++i;
+            } else if (tokens[i] == "threads" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.threads = static_cast<int>(std::clamp<int64_t>(ival, 1, 64));
+                ++i;
+            } else if (tokens[i] == "nodes" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.nodes_per_move = static_cast<uint64_t>(std::max<int64_t>(200, ival));
+                ++i;
+            } else if (tokens[i] == "hash" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.hash_mb = static_cast<int>(std::clamp<int64_t>(ival, 1, 256));
+                ++i;
+            } else if (tokens[i] == "seed" && parse_i64(tokens[i + 1], ival)) {
+                dcfg.seed = static_cast<uint64_t>(ival);
+                ++i;
+            } else if (tokens[i] == "out") {
+                dcfg.out_path = tokens[i + 1];
+                ++i;
+            }
+        }
+        auto sum = run_selfplay_datagen(net_, dcfg, out);
+        std::lock_guard<std::mutex> lock(out_mtx_);
+        out << "datagen done games " << sum.games
+            << " positions " << sum.positions
+            << " W/D/B " << sum.white_wins << "/" << sum.draws << "/" << sum.black_wins
+            << " sec " << sum.elapsed_sec << "\n" << std::flush;
     } else if (cmd == "quit") {
         stop_and_join();
         quit_ = true;

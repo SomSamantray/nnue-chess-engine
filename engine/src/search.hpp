@@ -19,19 +19,60 @@
 namespace nnue_chess {
 
 struct SearchParams {
-    int rfp_margin = 85;       // Reverse futility pruning margin per depth
-    int nmp_base_red = 3;      // Null-move pruning base reduction
-    int lmr_base = 75;         // LMR table base * 100
-    int lmr_div = 225;         // LMR table divisor * 100
-    int asp_window = 35;       // Aspiration window initial half-width
-    int delta_margin = 200;    // Quiescence delta pruning margin
-    int futility_margin = 120; // Quiet futility pruning margin per depth
-    int razoring_margin = 280; // Shallow razoring margin per depth
-    int probcut_margin = 200;  // ProbCut beta margin
-    int lmp_base = 3;          // Late Move Pruning base move count
-    int corrhist_weight = 128; // Multi-table correction history scale (128 = 1.0x)
-    int syzygy_probe_depth = 1; // Minimum depth for interior Syzygy WDL probing
-    int syzygy_probe_limit = 5; // Maximum piece count for Syzygy probing
+    // 50 hardware-neutral search/pruning/LMR/corrhist/history parameters (NO time-management constants!)
+    // Defaults tuned via 5,120-game SPSA on tuning.epd (+20.9 Elo on held-out validation.epd)
+    int rfp_margin = 83;          // Reverse futility pruning margin per depth
+    int rfp_ttpv_bonus = 35;      // RFP extra margin on tt_pv nodes
+    int rfp_max_depth = 6;        // RFP maximum depth
+    int razoring_margin = 277;    // Shallow razoring margin per depth
+    int nmp_base_red = 3;         // Null-move pruning base reduction
+    int nmp_depth_div = 4;        // NMP depth divisor
+    int nmp_eval_div = 200;       // NMP (eval - beta) divisor
+    int probcut_margin = 201;     // ProbCut beta margin
+    int probcut_min_depth = 5;    // ProbCut minimum depth
+    int delta_margin = 205;       // Quiescence delta pruning margin
+    int futility_margin = 122;    // Quiet futility pruning margin per depth
+    int futility_max_depth = 6;   // Quiet futility maximum depth
+    int lmp_base = 3;             // Late Move Pruning base move count
+    int lmp_max_depth = 4;        // LMP maximum depth
+    int quiet_see_margin = 50;    // Quiet SEE pruning coeff (-margin * d * d)
+    int cap_see_margin = 86;      // Capture SEE pruning coeff (-margin * d)
+    int iir_min_depth = 4;        // Internal iterative reduction minimum depth
+    int lmr_base = 75;            // LMR table base * 100
+    int lmr_div = 226;            // LMR table divisor * 100
+    int lmr_pv_red = 1024;        // LMR PV un-reduction (1024 = 1 ply)
+    int lmr_ttpv_red = 498;       // LMR tt_pv un-reduction
+    int lmr_non_improv = 1030;    // LMR !improving extra reduction
+    int lmr_cutnode = 2056;       // LMR cut_node extra reduction
+    int lmr_tt_cap = 1000;        // LMR !is_pv && tt_capture extra reduction
+    int lmr_hist_div = 4136;      // LMR quiet history divisor
+    int lmr_deeper_base = 62;     // Deeper LMR re-search base margin
+    int lmr_deeper_mult = 2;      // Deeper LMR re-search depth multiplier
+    int hindsight_swing = 121;    // Hindsight un-reduction negative eval swing
+    int hindsight_min_red = 3;    // Hindsight minimum parent reduction
+    int se_min_depth = 8;         // Singular extension minimum depth
+    int se_depth_mult = 2;        // Singular beta depth multiplier
+    int se_double_margin = 20;    // Double singular extension margin
+    int asp_window = 35;          // Aspiration window initial half-width
+    int corrhist_weight = 128;    // Global correction history scale (128 = 1.0x)
+    int pawn_corr_weight = 29;    // Pawn corrhist sub-weight
+    int nonpawn_corr_weight = 18; // Non-pawn W/B corrhist sub-weight
+    int minor_corr_weight = 12;   // Minor corrhist sub-weight
+    int major_corr_weight = 12;   // Major corrhist sub-weight
+    int cont1_corr_weight = 8;    // 1-ply continuation corrhist sub-weight
+    int cont2_corr_weight = 6;    // 2-ply continuation corrhist sub-weight
+    int cont1_hist_weight = 128;  // 1-ply continuation history weight (128 = 1.0x)
+    int cont2_hist_weight = 124;  // 2-ply continuation history weight (128 = 1.0x)
+    int cont4_hist_weight = 64;   // 4-ply continuation history weight (128 = 1.0x)
+    int hist_bonus_quad = 16;     // History bonus quadratic coeff
+    int hist_bonus_lin = 33;      // History bonus linear coeff
+    int hist_bonus_max = 2033;    // History bonus cap
+    int tt_cutoff_quad = 9;       // Quiet TT-cutoff history bonus quad coeff
+    int tt_cutoff_max = 993;      // Quiet TT-cutoff history bonus cap
+    int caphist_div = 8;          // Capture history ordering divisor
+    int corr_update_max = 127;    // Corrhist update weight cap
+    int syzygy_probe_depth = 1;   // Minimum depth for interior Syzygy WDL probing
+    int syzygy_probe_limit = 5;   // Maximum piece count for Syzygy probing
 };
 
 struct SearchLimits {

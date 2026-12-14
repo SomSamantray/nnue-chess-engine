@@ -195,6 +195,91 @@ std::vector<uint8_t> make_synthetic_nnue_v4_bytes(int16_t ft_bias_shift = 0, int
     return out;
 }
 
+std::vector<uint8_t> make_synthetic_nnue_v3_small_bytes(int hidden = 128) {
+    const size_t FT_W = static_cast<size_t>(NNUE_V3_KING_BUCKETS) * NNUE_INPUT_SIZE * static_cast<size_t>(hidden);
+    const size_t OUT_W = static_cast<size_t>(NNUE_V3_OUTPUT_BUCKETS) * static_cast<size_t>(hidden);
+    std::vector<uint8_t> payload;
+    payload.reserve((FT_W + static_cast<size_t>(hidden) + OUT_W) * 2 + NNUE_V3_OUTPUT_BUCKETS * 4);
+    uint32_t rng = 0x13579BDFU;
+    auto next_i16 = [&](int range) -> int16_t {
+        rng = rng * 1664525U + 1013904223U;
+        return static_cast<int16_t>((static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1))) - range);
+    };
+    for (size_t i = 0; i < FT_W; ++i) write_i16_le(payload, next_i16(25));
+    for (int i = 0; i < hidden; ++i) write_i16_le(payload, next_i16(15));
+    for (size_t i = 0; i < OUT_W; ++i) write_i16_le(payload, next_i16(80));
+    for (int b = 0; b < NNUE_V3_OUTPUT_BUCKETS; ++b) write_u32_le(payload, static_cast<uint32_t>(40 + b * 15));
+    uint32_t crc = compute_crc32(payload.data(), payload.size());
+    std::vector<uint8_t> out;
+    out.reserve(sizeof(NNUEHeaderV2) + payload.size());
+    const char magic[8] = {'N', 'N', 'U', 'E', 'V', '3', '\0', '\0'};
+    out.insert(out.end(), magic, magic + 8);
+    write_u32_le(out, NNUE_V3_VERSION);
+    write_u32_le(out, NNUE_INPUT_SIZE);
+    write_u32_le(out, NNUE_V3_KING_BUCKETS);
+    write_u32_le(out, static_cast<uint32_t>(hidden));
+    write_u32_le(out, NNUE_V3_OUTPUT_BUCKETS);
+    write_u32_le(out, NNUE_QA);
+    write_u32_le(out, NNUE_QB);
+    write_u32_le(out, NNUE_SCALE);
+    write_u32_le(out, crc);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
+std::vector<uint8_t> make_synthetic_nnue_v5_bytes(int hidden = 1536, int16_t ft_bias_shift = -40) {
+    const size_t FT_W = static_cast<size_t>(NNUE_V5_KING_BUCKETS) * NNUE_INPUT_SIZE * static_cast<size_t>(hidden);
+    const size_t L1_W = static_cast<size_t>(NNUE_V5_OUTPUT_BUCKETS) * static_cast<size_t>(hidden) * NNUE_V4_L2_SIZE;
+    const size_t L1_B = static_cast<size_t>(NNUE_V5_OUTPUT_BUCKETS) * NNUE_V4_L2_SIZE;
+    const size_t L2_W = static_cast<size_t>(NNUE_V5_OUTPUT_BUCKETS) * NNUE_V4_L2_SIZE * NNUE_V4_L3_SIZE;
+    const size_t L2_B = static_cast<size_t>(NNUE_V5_OUTPUT_BUCKETS) * NNUE_V4_L3_SIZE;
+    const size_t L3_W = static_cast<size_t>(NNUE_V5_OUTPUT_BUCKETS) * NNUE_V4_L3_SIZE;
+    const size_t L3_B = static_cast<size_t>(NNUE_V5_OUTPUT_BUCKETS);
+
+    std::vector<uint8_t> payload;
+    payload.reserve((FT_W + static_cast<size_t>(hidden)) * 2 + (L1_W + L2_W + L3_W) + (L1_B + L2_B + L3_B) * 4);
+    uint32_t rng = 0x31415926U;
+    auto next_i16 = [&](int range) -> int16_t {
+        rng = rng * 1664525U + 1013904223U;
+        return static_cast<int16_t>((static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1))) - range);
+    };
+    auto next_i8 = [&](int range) -> uint8_t {
+        rng = rng * 1664525U + 1013904223U;
+        int v = static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * range + 1)) - range;
+        return static_cast<uint8_t>(static_cast<int8_t>(v));
+    };
+
+    for (size_t i = 0; i < FT_W; ++i) write_i16_le(payload, next_i16(30));
+    for (int i = 0; i < hidden; ++i) write_i16_le(payload, static_cast<int16_t>(next_i16(20) + ft_bias_shift));
+    for (size_t i = 0; i < L1_W; ++i) payload.push_back(next_i8(55));
+    for (size_t i = 0; i < L1_B; ++i) write_u32_le(payload, static_cast<uint32_t>(static_cast<int32_t>(next_i16(1500))));
+    for (size_t i = 0; i < L2_W; ++i) payload.push_back(next_i8(55));
+    for (size_t i = 0; i < L2_B; ++i) write_u32_le(payload, static_cast<uint32_t>(static_cast<int32_t>(next_i16(1200))));
+    for (size_t i = 0; i < L3_W; ++i) payload.push_back(next_i8(55));
+    for (size_t i = 0; i < L3_B; ++i) write_u32_le(payload, static_cast<uint32_t>(static_cast<int32_t>(next_i16(800))));
+
+    uint32_t crc = compute_crc32(payload.data(), payload.size());
+    std::vector<uint8_t> out;
+    out.reserve(sizeof(NNUEHeaderV4) + payload.size());
+    const char magic[8] = {'N', 'N', 'U', 'E', 'V', '5', '\0', '\0'};
+    out.insert(out.end(), magic, magic + 8);
+    write_u32_le(out, NNUE_V5_VERSION);
+    write_u32_le(out, NNUE_INPUT_SIZE);
+    write_u32_le(out, NNUE_V5_KING_BUCKETS);
+    write_u32_le(out, static_cast<uint32_t>(hidden));
+    write_u32_le(out, NNUE_V4_L2_SIZE);
+    write_u32_le(out, NNUE_V4_L3_SIZE);
+    write_u32_le(out, NNUE_V5_OUTPUT_BUCKETS);
+    write_u32_le(out, NNUE_QA);
+    write_u32_le(out, NNUE_V4_Q1);
+    write_u32_le(out, NNUE_V4_Q2);
+    write_u32_le(out, NNUE_V4_Q3);
+    write_u32_le(out, NNUE_SCALE);
+    write_u32_le(out, crc);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
 }  // namespace
 
 int main() {
@@ -851,6 +936,112 @@ int main() {
         }
         std::cout << "PASS: UCI Ponder (`bestmove ... ponder ...`, `ponderhit`, `stop` in " << stop_ms
                   << " ms, Threads=4)\n";
+    }
+
+    // 13. NNUEV5 (32 king buckets, hidden=1536) + Dual Small (128-wide) / Big lazy Finny parity & UCI options
+    {
+#if defined(__SANITIZE_THREAD__)
+        constexpr int kTestV5Hidden = 512;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+        constexpr int kTestV5Hidden = 512;
+#else
+        constexpr int kTestV5Hidden = 1536;
+#endif
+#else
+        constexpr int kTestV5Hidden = 1536;
+#endif
+        auto v5_bytes = make_synthetic_nnue_v5_bytes(kTestV5Hidden, -40);
+        auto small_bytes = make_synthetic_nnue_v3_small_bytes(128);
+        NNUENetwork dual_net;
+        std::string verr;
+        if (!dual_net.load_from_bytes(v5_bytes.data(), v5_bytes.size(), &verr)) {
+            std::cerr << "FAIL: valid NNUEV5 (32 KB, H=" << kTestV5Hidden << ") rejected: " << verr << "\n";
+            return 1;
+        }
+        if (dual_net.version() != NNUE_V5_VERSION || dual_net.king_buckets() != 32 ||
+            dual_net.hidden_size() != kTestV5Hidden) {
+            std::cerr << "FAIL: NNUEV5 metadata mismatch\n";
+            return 1;
+        }
+        // Check 0-cp SDOT-vs-scalar parity across 32-king-bucket positions
+        Position p_v5;
+        p_v5.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        NNUEAccumulator acc_v5;
+        dual_net.refresh_accumulator(p_v5, acc_v5);
+        int simd_v5 = dual_net.evaluate_accumulator(acc_v5, p_v5.side_to_move());
+        int ref_v5 = dual_net.evaluate_v4_scalar_reference(acc_v5, p_v5.side_to_move());
+        if (simd_v5 != ref_v5) {
+            std::cerr << "FAIL: NNUEV5 SDOT-vs-scalar mismatch: " << simd_v5 << " != " << ref_v5 << "\n";
+            return 1;
+        }
+
+        // Attach 128-wide Small Net and verify 250-step Dual lazy accumulator parity (both Small & Big routes!)
+        if (!dual_net.load_small_from_bytes(small_bytes.data(), small_bytes.size(), &verr)) {
+            std::cerr << "FAIL: valid Small NNUEV3 (H=128) rejected: " << verr << "\n";
+            return 1;
+        }
+        dual_net.set_dual_threshold(200);  // Low material threshold so both Small and Big paths fire frequently!
+        NNUEStack dual_stack;
+        Position pos;
+        pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        dual_stack.reset(dual_net, pos);
+
+        int small_hits = 0;
+        int big_hits = 0;
+        uint64_t rng = 0x9E3779B97F4A7C15ULL;
+        std::vector<Move> played;
+        for (int step = 0; step < 250; ++step) {
+            int inc = dual_stack.evaluate(dual_net, pos);
+            int fresh = dual_net.evaluate_position(pos);
+            if (inc != fresh) {
+                std::cerr << "FAIL: Dual NNUEV5 lazy stack parity drift at step " << step
+                          << ": inc=" << inc << " fresh=" << fresh << "\n";
+                return 1;
+            }
+            if (nnue_simple_material_diff(pos) >= dual_net.dual_threshold()) ++small_hits;
+            else ++big_hits;
+
+            Move moves[MAX_MOVES];
+            int n = generate_legal(pos, moves, false);
+            if (n == 0 || played.size() >= 14) {
+                while (!played.empty()) {
+                    dual_stack.pop();
+                    pos.unmake_move();
+                    played.pop_back();
+                }
+                continue;
+            }
+            rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+            Move m = moves[(rng >> 33) % static_cast<uint64_t>(n)];
+            DirtyList dirty;
+            pos.make_move(m, &dirty);
+            dual_stack.push_apply(dual_net, pos, dirty);
+            played.push_back(m);
+        }
+
+        // Verify EvalFileSmall & DualNetThreshold UCI options advertised
+        UCIEngine uci_dual;
+        std::ostringstream uout;
+        uci_dual.process_command("uci", uout);
+        if (uout.str().find("option name EvalFileSmall type string") == std::string::npos ||
+            uout.str().find("option name DualNetThreshold type spin") == std::string::npos) {
+            std::cerr << "FAIL: Dual-Net UCI options missing\n";
+            return 1;
+        }
+        // Verify unloading Small Net reverts cleanly to Big-only evaluation
+        dual_net.unload_small();
+        dual_stack.reset(dual_net, p_v5);
+        if (dual_net.has_small() || dual_stack.evaluate(dual_net, p_v5) != simd_v5) {
+            std::cerr << "FAIL: unload_small did not cleanly revert to Big-only eval\n";
+            return 1;
+        }
+
+        int nnz_v5 = 0, tot_v5 = 0;
+        dual_net.measure_v4_nnz_stats(p_v5, nnz_v5, tot_v5);
+        std::cout << "PASS: NNUEV5 (32 KB, H=" << kTestV5Hidden << ", 0-cp SDOT parity) & Dual Small(128)+Big 250-step lazy parity "
+                  << "(small_hits=" << small_hits << ", big_hits=" << big_hits
+                  << ", nnz=" << nnz_v5 << "/" << tot_v5 << ")\n";
     }
 
     return 0;

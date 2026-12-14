@@ -36,20 +36,59 @@ class ParamSpec:
     r_step: float
 
 
-# Search-only UCI parameters (excludes time-management constants so short-TC
-# tuning never overfits Blitz/Rapid clock allocation).
+# 50 hardware-neutral search-only UCI parameters (strictly excludes time-management
+# constants so short-TC tuning never overfits Blitz/Rapid clock allocation).
 DEFAULT_SPECS: Dict[str, ParamSpec] = {
-    "RFPMargin": ParamSpec("RFPMargin", 85.0, 30.0, 250.0, 12.0, 4.0),
-    "NMPBaseRed": ParamSpec("NMPBaseRed", 3.0, 1.0, 5.0, 1.2, 0.2),
+    "RFPMargin": ParamSpec("RFPMargin", 83.0, 30.0, 250.0, 10.0, 3.0),
+    "RFPTtPvBonus": ParamSpec("RFPTtPvBonus", 35.0, 0.0, 120.0, 8.0, 2.5),
+    "RFPMaxDepth": ParamSpec("RFPMaxDepth", 6.0, 3.0, 10.0, 1.0, 0.15),
+    "RazoringMargin": ParamSpec("RazoringMargin", 277.0, 100.0, 600.0, 22.0, 6.0),
+    "NMPBaseRed": ParamSpec("NMPBaseRed", 3.0, 1.0, 5.0, 1.0, 0.15),
+    "NMPDepthDiv": ParamSpec("NMPDepthDiv", 4.0, 2.0, 8.0, 1.0, 0.15),
+    "NMPEvalDiv": ParamSpec("NMPEvalDiv", 200.0, 80.0, 400.0, 18.0, 5.0),
+    "ProbCutMargin": ParamSpec("ProbCutMargin", 201.0, 80.0, 450.0, 18.0, 5.0),
+    "ProbCutMinDepth": ParamSpec("ProbCutMinDepth", 5.0, 3.0, 8.0, 1.0, 0.15),
+    "DeltaMargin": ParamSpec("DeltaMargin", 205.0, 50.0, 500.0, 18.0, 5.0),
+    "FutilityMargin": ParamSpec("FutilityMargin", 122.0, 40.0, 300.0, 14.0, 4.0),
+    "FutilityMaxDepth": ParamSpec("FutilityMaxDepth", 6.0, 3.0, 10.0, 1.0, 0.15),
+    "LMPBase": ParamSpec("LMPBase", 3.0, 1.0, 10.0, 1.0, 0.2),
+    "LMPMaxDepth": ParamSpec("LMPMaxDepth", 4.0, 2.0, 8.0, 1.0, 0.15),
+    "QuietSEEMargin": ParamSpec("QuietSEEMargin", 50.0, 15.0, 120.0, 8.0, 2.5),
+    "CapSEEMargin": ParamSpec("CapSEEMargin", 86.0, 30.0, 200.0, 12.0, 3.5),
+    "IIRMinDepth": ParamSpec("IIRMinDepth", 4.0, 2.0, 8.0, 1.0, 0.15),
     "LMRBase": ParamSpec("LMRBase", 75.0, 0.0, 200.0, 10.0, 3.0),
-    "LMRDiv": ParamSpec("LMRDiv", 225.0, 100.0, 400.0, 15.0, 5.0),
-    "AspWindow": ParamSpec("AspWindow", 35.0, 10.0, 150.0, 8.0, 2.5),
-    "DeltaMargin": ParamSpec("DeltaMargin", 200.0, 50.0, 500.0, 20.0, 6.0),
-    "FutilityMargin": ParamSpec("FutilityMargin", 120.0, 40.0, 300.0, 15.0, 5.0),
-    "RazoringMargin": ParamSpec("RazoringMargin", 280.0, 100.0, 600.0, 25.0, 8.0),
-    "ProbCutMargin": ParamSpec("ProbCutMargin", 200.0, 80.0, 450.0, 20.0, 6.0),
-    "LMPBase": ParamSpec("LMPBase", 3.0, 1.0, 10.0, 1.2, 0.3),
-    "CorrHistWeight": ParamSpec("CorrHistWeight", 128.0, 32.0, 256.0, 16.0, 5.0),
+    "LMRDiv": ParamSpec("LMRDiv", 226.0, 100.0, 400.0, 14.0, 4.0),
+    "LMRPvRed": ParamSpec("LMRPvRed", 1024.0, 256.0, 2048.0, 96.0, 28.0),
+    "LMRTtPvRed": ParamSpec("LMRTtPvRed", 498.0, 0.0, 1536.0, 96.0, 28.0),
+    "LMRNonImprov": ParamSpec("LMRNonImprov", 1030.0, 256.0, 2048.0, 96.0, 28.0),
+    "LMRCutNode": ParamSpec("LMRCutNode", 2056.0, 512.0, 3072.0, 128.0, 36.0),
+    "LMRTtCap": ParamSpec("LMRTtCap", 1000.0, 0.0, 2048.0, 96.0, 28.0),
+    "LMRHistDiv": ParamSpec("LMRHistDiv", 4136.0, 1500.0, 12000.0, 350.0, 100.0),
+    "LMRDeeperBase": ParamSpec("LMRDeeperBase", 62.0, 15.0, 150.0, 10.0, 3.0),
+    "LMRDeeperMult": ParamSpec("LMRDeeperMult", 2.0, 0.0, 8.0, 1.0, 0.15),
+    "HindsightSwing": ParamSpec("HindsightSwing", 121.0, 40.0, 300.0, 16.0, 4.5),
+    "HindsightMinRed": ParamSpec("HindsightMinRed", 3.0, 2.0, 6.0, 1.0, 0.15),
+    "SEMinDepth": ParamSpec("SEMinDepth", 8.0, 5.0, 12.0, 1.0, 0.15),
+    "SEDepthMult": ParamSpec("SEDepthMult", 2.0, 1.0, 4.0, 1.0, 0.12),
+    "SEDoubleMargin": ParamSpec("SEDoubleMargin", 20.0, 5.0, 80.0, 5.0, 1.5),
+    "AspWindow": ParamSpec("AspWindow", 35.0, 10.0, 150.0, 6.0, 2.0),
+    "CorrHistWeight": ParamSpec("CorrHistWeight", 128.0, 32.0, 256.0, 14.0, 4.0),
+    "PawnCorrWeight": ParamSpec("PawnCorrWeight", 29.0, 5.0, 64.0, 4.0, 1.2),
+    "NonPawnCorrWeight": ParamSpec("NonPawnCorrWeight", 18.0, 4.0, 48.0, 3.0, 1.0),
+    "MinorCorrWeight": ParamSpec("MinorCorrWeight", 12.0, 0.0, 40.0, 3.0, 1.0),
+    "MajorCorrWeight": ParamSpec("MajorCorrWeight", 12.0, 0.0, 40.0, 3.0, 1.0),
+    "Cont1CorrWeight": ParamSpec("Cont1CorrWeight", 8.0, 0.0, 32.0, 2.5, 0.8),
+    "Cont2CorrWeight": ParamSpec("Cont2CorrWeight", 6.0, 0.0, 32.0, 2.5, 0.8),
+    "Cont1HistWeight": ParamSpec("Cont1HistWeight", 128.0, 32.0, 256.0, 14.0, 4.0),
+    "Cont2HistWeight": ParamSpec("Cont2HistWeight", 124.0, 32.0, 256.0, 14.0, 4.0),
+    "Cont4HistWeight": ParamSpec("Cont4HistWeight", 64.0, 0.0, 192.0, 12.0, 3.5),
+    "HistBonusQuad": ParamSpec("HistBonusQuad", 16.0, 4.0, 40.0, 3.0, 0.9),
+    "HistBonusLin": ParamSpec("HistBonusLin", 33.0, 0.0, 100.0, 6.0, 2.0),
+    "HistBonusMax": ParamSpec("HistBonusMax", 2033.0, 600.0, 4000.0, 180.0, 50.0),
+    "TTCutoffQuad": ParamSpec("TTCutoffQuad", 9.0, 2.0, 24.0, 2.0, 0.6),
+    "TTCutoffMax": ParamSpec("TTCutoffMax", 993.0, 300.0, 2500.0, 120.0, 35.0),
+    "CapHistDiv": ParamSpec("CapHistDiv", 8.0, 2.0, 32.0, 2.0, 0.6),
+    "CorrUpdateMax": ParamSpec("CorrUpdateMax", 127.0, 32.0, 200.0, 12.0, 3.5),
 }
 
 
@@ -143,6 +182,8 @@ def run_fastchess_iteration(
     fastchess_bin: Path,
     engine: Path,
     evalfile: Optional[Path],
+    evalfile_small: Optional[Path],
+    dual_threshold: Optional[int],
     theta_plus: Dict[str, float],
     theta_minus: Dict[str, float],
     sample_openings: Sequence[str],
@@ -157,6 +198,14 @@ def run_fastchess_iteration(
         tmp_epd = Path(tf.name)
 
     try:
+        opts_plus = format_search_only_options(theta_plus)
+        opts_minus = format_search_only_options(theta_minus)
+        if evalfile_small is not None:
+            opts_plus["EvalFileSmall"] = str(evalfile_small.resolve())
+            opts_minus["EvalFileSmall"] = str(evalfile_small.resolve())
+        if dual_threshold is not None:
+            opts_plus["DualNetThreshold"] = str(dual_threshold)
+            opts_minus["DualNetThreshold"] = str(dual_threshold)
         cmd = build_sprt_command(
             fastchess_bin=fastchess_bin,
             new_engine=engine.resolve(),
@@ -170,8 +219,8 @@ def run_fastchess_iteration(
             base_threads=threads,
             new_hash=hash_mb,
             base_hash=hash_mb,
-            new_options=format_search_only_options(theta_plus),
-            base_options=format_search_only_options(theta_minus),
+            new_options=opts_plus,
+            base_options=opts_minus,
             tc=tc,
             max_games=len(sample_openings) * 2,
             concurrency=concurrency,
@@ -201,6 +250,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Multi-core SPSA tuner for search parameters.")
     ap.add_argument("--engine", type=Path, required=True)
     ap.add_argument("--evalfile", type=Path, default=None)
+    ap.add_argument("--evalfile-small", type=Path, default=None)
+    ap.add_argument("--dual-threshold", type=int, default=None)
     ap.add_argument("--openings", type=Path, default=None)
     ap.add_argument("--backend", choices=["fastchess", "python"], default="fastchess")
     ap.add_argument("--fastchess", type=Path, default=None)
@@ -266,6 +317,8 @@ def main() -> None:
                 fastchess_bin=fastchess_bin,
                 engine=args.engine,
                 evalfile=args.evalfile,
+                evalfile_small=args.evalfile_small,
+                dual_threshold=args.dual_threshold,
                 theta_plus=tp,
                 theta_minus=tm,
                 sample_openings=sample_openings,
