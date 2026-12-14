@@ -425,8 +425,11 @@ int Searcher::qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, in
 
     ++w.local_nodes;
 
-    if (pos.is_repetition(ply) || pos.is_insufficient_material()) {
+    if (pos.is_insufficient_material()) {
         return 0;
+    }
+    if (pos.is_repetition(ply)) {
+        return draw_score(pos.side_to_move());
     }
 
     bool is_pv = (beta - alpha) > 1;
@@ -453,7 +456,7 @@ int Searcher::qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, in
     int raw_eval = TT_EVAL_NONE;
     int stand_pat = -INF_SCORE;
     if (!in_chk) {
-        if (pos.is_fifty_move_draw()) return 0;
+        if (pos.is_fifty_move_draw()) return draw_score(pos.side_to_move());
         raw_eval = (tt_hit && tte.raw_eval != TT_EVAL_NONE)
                        ? static_cast<int>(tte.raw_eval)
                        : evaluate(pos, net, w.nnue_stack);
@@ -508,7 +511,7 @@ int Searcher::qsearch(SearchWorker& w, Position& pos, const NNUENetwork& net, in
         ++legal_moves;
         if (in_chk && pos.is_fifty_move_draw()) {
             pos.unmake_move();
-            return 0;
+            return draw_score(us);
         }
         // Never delta-prune or SEE-prune captures that deliver check.
         if ((delta_prune_candidate || see_prune_candidate) && !pos.in_check()) {
@@ -567,9 +570,10 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
     w.ss[ply].reduction = 0;
 
     if (!is_root) {
-        if (pos.is_repetition(ply) || pos.is_insufficient_material()) return 0;
+        if (pos.is_insufficient_material()) return 0;
+        if (pos.is_repetition(ply)) return draw_score(pos.side_to_move());
         // Under FIDE rules, checkmate on halfmove_clock == 100 overrides the 50-move draw.
-        if (pos.is_fifty_move_draw() && !in_chk) return 0;
+        if (pos.is_fifty_move_draw() && !in_chk) return draw_score(pos.side_to_move());
         if (ply >= MAX_PLY - 1) return apply_corrhist(w, pos, evaluate(pos, net, w.nnue_stack), ply);
         // Mate distance pruning
         alpha = std::max(alpha, -MATE_SCORE + ply);
@@ -884,7 +888,7 @@ int Searcher::alphabeta(SearchWorker& w, Position& pos, const NNUENetwork& net, 
         }
         if (!is_root && in_chk && pos.is_fifty_move_draw()) {
             pos.unmake_move();
-            return 0;
+            return draw_score(us);
         }
 
         bool gives_check = pos.in_check();
@@ -1110,6 +1114,7 @@ SearchResult Searcher::search(Position& pos, const NNUENetwork& net, const Searc
                               bool flags_prepared) {
     init_lmr_table();
     tb_max_pieces_ = syzygy::max_pieces();
+    root_color_ = pos.side_to_move();
     if (!flags_prepared) {
         prepare_go(limits.ponder);
     }

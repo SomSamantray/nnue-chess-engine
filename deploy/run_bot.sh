@@ -18,6 +18,8 @@ ENGINE_THREADS="${ENGINE_THREADS:-1}"
 ENGINE_HASH="${ENGINE_HASH:-256}"
 PONDER_ENABLED="${PONDER_ENABLED:-false}"
 SYZYGY_PROBE_LIMIT="${SYZYGY_PROBE_LIMIT:-5}"
+ENGINE_CONTEMPT="${ENGINE_CONTEMPT:-0}"
+POLYGLOT_MAX_DEPTH="${POLYGLOT_MAX_DEPTH:-8}"
 LICHESS_BOT_DIR="${LICHESS_BOT_DIR:-$REPO_ROOT/../lichess-bot}"
 
 CHECK_ONLY=false
@@ -76,13 +78,23 @@ if [ "$PONDER_ENABLED" != "true" ] && [ "$PONDER_ENABLED" != "false" ]; then
   exit 1
 fi
 
+if ! [[ "$ENGINE_CONTEMPT" =~ ^-?[0-9]+$ ]] || [ "$ENGINE_CONTEMPT" -lt -100 ] || [ "$ENGINE_CONTEMPT" -gt 100 ]; then
+  echo "ERROR: ENGINE_CONTEMPT must be an integer in [-100, 100] (got '$ENGINE_CONTEMPT')" >&2
+  exit 1
+fi
+
+if ! [[ "$POLYGLOT_MAX_DEPTH" =~ ^[0-9]+$ ]] || [ "$POLYGLOT_MAX_DEPTH" -lt 1 ]; then
+  echo "ERROR: POLYGLOT_MAX_DEPTH must be a positive integer (got '$POLYGLOT_MAX_DEPTH')" >&2
+  exit 1
+fi
+
 RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nnue-lichess-XXXXXX")"
 chmod 700 "$RUNTIME_DIR"
 cleanup() { rm -rf "$RUNTIME_DIR"; }
 trap cleanup EXIT
 
 RUNTIME_CFG="$RUNTIME_DIR/config.yml"
-python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" "$SYZYGY_PATH" "$SYZYGY_ENABLED" "$ONLINE_EGTB_ENABLED" "$ENGINE_THREADS" "$ENGINE_SYZYGY_PATH" "$ENGINE_HASH" "$PONDER_ENABLED" "$SYZYGY_PROBE_LIMIT" <<'PY'
+python3 - "$TEMPLATE" "$RUNTIME_CFG" "$ENGINE_DIR" "$EVAL_FILE" "$POLYGLOT_BOOK" "$POLYGLOT_ENABLED" "$SYZYGY_PATH" "$SYZYGY_ENABLED" "$ONLINE_EGTB_ENABLED" "$ENGINE_THREADS" "$ENGINE_SYZYGY_PATH" "$ENGINE_HASH" "$PONDER_ENABLED" "$SYZYGY_PROBE_LIMIT" "$ENGINE_CONTEMPT" "$POLYGLOT_MAX_DEPTH" <<'PY'
 import os, sys
 (
     template_path,
@@ -99,7 +111,9 @@ import os, sys
     engine_hash,
     ponder_enabled,
     syzygy_probe_limit,
-) = sys.argv[1:15]
+    engine_contempt,
+    polyglot_max_depth,
+) = sys.argv[1:17]
 token = os.environ["LICHESS_BOT_TOKEN"]
 text = open(template_path, "r", encoding="utf-8").read()
 text = (
@@ -116,6 +130,8 @@ text = (
         .replace("__ENGINE_HASH__", engine_hash)
         .replace("__PONDER_ENABLED__", ponder_enabled)
         .replace("__SYZYGY_PROBE_LIMIT__", syzygy_probe_limit)
+        .replace("__ENGINE_CONTEMPT__", engine_contempt)
+        .replace("__POLYGLOT_MAX_DEPTH__", polyglot_max_depth)
 )
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -137,6 +153,8 @@ for placeholder in (
     "__ENGINE_HASH__",
     "__PONDER_ENABLED__",
     "__SYZYGY_PROBE_LIMIT__",
+    "__ENGINE_CONTEMPT__",
+    "__POLYGLOT_MAX_DEPTH__",
 ):
     assert placeholder not in cfg, f"Placeholder {placeholder} was not substituted"
 assert "concurrency: 1" in cfg, "concurrency cap missing"

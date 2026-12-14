@@ -234,6 +234,12 @@ void UCIEngine::cmd_setoption(const std::vector<std::string>& tokens, std::ostre
         searcher_.params().syzygy_probe_depth = static_cast<int>(std::clamp<int64_t>(ival, 1, 100));
     } else if (name == "SyzygyProbeLimit" && parse_i64(value, ival)) {
         searcher_.params().syzygy_probe_limit = static_cast<int>(std::clamp<int64_t>(ival, 0, 7));
+    } else if (name == "Contempt" && parse_i64(value, ival)) {
+        int clamped = static_cast<int>(std::clamp<int64_t>(ival, -100, 100));
+        if (searcher_.params().contempt != clamped) {
+            searcher_.params().contempt = clamped;
+            searcher_.clear_tt();
+        }
     } else if (parse_i64(value, ival)) {
         for (const auto& opt : SEARCH_SPIN_OPTS) {
             if (name == opt.name) {
@@ -340,7 +346,8 @@ bool UCIEngine::process_command(const std::string& line, std::ostream& out) {
             << "option name DualNetThreshold type spin default " << NNUE_DEFAULT_DUAL_THRESHOLD << " min 0 max 4000\n"
             << "option name SyzygyPath type string default <empty>\n"
             << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
-            << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n";
+            << "option name SyzygyProbeLimit type spin default 5 min 0 max 7\n"
+            << "option name Contempt type spin default 0 min -100 max 100\n";
         for (const auto& opt : SEARCH_SPIN_OPTS) {
             out << "option name " << opt.name << " type spin default " << opt.def_val
                 << " min " << opt.min_val << " max " << opt.max_val << "\n";

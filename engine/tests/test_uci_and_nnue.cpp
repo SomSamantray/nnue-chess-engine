@@ -1044,5 +1044,85 @@ int main() {
                   << ", nnz=" << nnz_v5 << "/" << tot_v5 << ")\n";
     }
 
+    // 14. UCI Contempt: option advertisement, repetition avoidance vs preference, perpetual-check survival, and TSan safety
+    {
+        UCIEngine uci_c;
+        std::ostringstream cout_buf;
+        uci_c.process_command("uci", cout_buf);
+        if (cout_buf.str().find("option name Contempt type spin default 0 min -100 max 100") == std::string::npos) {
+            std::cerr << "FAIL: Contempt UCI option missing or wrong bounds\n";
+            return 1;
+        }
+        uci_c.process_command("setoption name Contempt value notanumber", cout_buf);
+        uci_c.process_command("setoption name Contempt value 250", cout_buf);
+        uci_c.process_command("setoption name Contempt value -250", cout_buf);
+        uci_c.process_command("setoption name Contempt value 0", cout_buf);
+
+        // (a) Symmetric position with 2-fold history: immediate repetition move f8e8 vs playing on
+        Position rep_pos;
+        rep_pos.set_fen("4k3/ppp2ppp/8/8/8/8/PPP2PPP/4K3 w - - 0 1");
+        const char* hist_moves[] = {"e1f1", "e8f8", "f1e1", "f8e8", "e1f1", "e8f8", "f1e1"};
+        for (const char* u : hist_moves) {
+            Move m = parse_uci_move(rep_pos, u);
+            if (m == MOVE_NONE) {
+                std::cerr << "FAIL: invalid setup move " << u << "\n";
+                return 1;
+            }
+            rep_pos.make_move(m);
+        }
+        // Now Black to move; playing f8e8 triggers an immediate 3-fold repetition!
+        NNUENetwork empty_net;
+        SearchLimits lim;
+        lim.max_depth = 4;
+
+        Searcher s_pos;
+        s_pos.params().contempt = 50;
+        Position p1 = rep_pos;
+        auto res_avoid = s_pos.search(p1, empty_net, lim, false);
+        if (move_to_uci(res_avoid.best_move) == "f8e8") {
+            std::cerr << "FAIL: Contempt=+50 still chose immediate repetition f8e8 (score=" << res_avoid.score << ")\n";
+            return 1;
+        }
+
+        Searcher s_neg;
+        s_neg.params().contempt = -50;
+        Position p2 = rep_pos;
+        auto res_seek = s_neg.search(p2, empty_net, lim, false);
+        if (move_to_uci(res_seek.best_move) != "f8e8" || res_seek.score != 50) {
+            std::cerr << "FAIL: Contempt=-50 did not choose repetition f8e8 with +50 score (got "
+                      << move_to_uci(res_seek.best_move) << " score=" << res_seek.score << ")\n";
+            return 1;
+        }
+
+        // (b) Down two full rooks (Black threatens mate), Contempt=+25 MUST still take forced perpetual check!
+        Position perp_pos;
+        perp_pos.set_fen("5r1k/5p2/5p2/8/6Q1/8/qr6/7K w - - 0 1");
+        Searcher s_perp;
+        s_perp.params().contempt = 25;
+        SearchLimits perp_lim;
+        perp_lim.max_depth = 6;
+        auto res_perp = s_perp.search(perp_pos, empty_net, perp_lim, false);
+        if (move_to_uci(res_perp.best_move) != "g4h5" || res_perp.score != -25) {
+            std::cerr << "FAIL: Contempt=+25 missed forced perpetual check g4h5/-25 (got "
+                      << move_to_uci(res_perp.best_move) << " score=" << res_perp.score << ")\n";
+            return 1;
+        }
+
+        // (c) Multi-threaded search (Threads=4) with non-zero Contempt under TSan
+        uci_c.process_command("setoption name Threads value 4", cout_buf);
+        uci_c.process_command("setoption name Contempt value 25", cout_buf);
+        uci_c.process_command("position startpos moves e2e4 e7e5 g1f3 b8c6", cout_buf);
+        cout_buf.str("");
+        uci_c.process_command("go depth 5", cout_buf);
+        uci_c.wait_for_search();
+        if (cout_buf.str().find("bestmove ") == std::string::npos) {
+            std::cerr << "FAIL: multi-threaded search with Contempt=25 produced no bestmove\n";
+            return 1;
+        }
+        std::cout << "PASS: UCI Contempt (+50 avoids rep -> " << move_to_uci(res_avoid.best_move)
+                  << ", -50 seeks rep -> f8e8/+50, +25 keeps perpetual -> g4h5/" << res_perp.score
+                  << ", Threads=4 TSan-clean)\n";
+    }
+
     return 0;
 }
