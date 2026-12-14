@@ -1,0 +1,137 @@
+{
+  "release": "v100 Wave 2 (32-King-Bucket NNUEV5 + FT Permutation + Dual-Net Support + 50-Param SPSA)",
+  "date": "2026-12-14",
+  "production_network": "weights/best_v5_big.nnue",
+  "optional_small_network": "weights/best_v5_small.nnue",
+  "architecture": {
+    "big_net": "NNUEV5: (768 x 32 horizontal-mirrored King Buckets -> 1024) x 2 -> Pairwise CReLU -> L1 (1024 -> 16, 8 output buckets) + L1 ch0 skip -> SCReLU -> L2 (16 -> 32) -> SCReLU -> L3 (32 -> 1) + skip, 48.1 MiB, ARM64 NEON SDOT sparse kernel",
+    "small_net": "NNUEV3: (768 x 16 King Buckets -> 128) x 2 -> Pairwise CReLU -> 8 output buckets, 3.0 MiB, compact 94 KB L2-resident SmallAccCache, O(1) Stockfish-style material-diff gate (DualNetThreshold)",
+    "ft_neuron_permutation": {
+      "method": "Stockfish-style pairwise FT neuron activation-frequency sorting on validation.epd (0-cp mathematically exact)",
+      "unpermuted_nnz_chunks": "1678/3072 (54.62%)",
+      "permuted_nnz_chunks": "1312/3072 (42.71%)",
+      "cpp_python_max_diff_cp": 0
+    }
+  },
+  "training": {
+    "hardware": "Google Colab NVIDIA L4 (24 GB VRAM, sm_89)",
+    "compute_units_total": 13.16,
+    "session_1_base": {
+      "corpus": "2.06B unique interleaved Hybrid Lc0 test80-2024 (720M, 35%) + linrock S2 (1.34B, 65%)",
+      "small_net_positions": 2000000000,
+      "big_net_positions": 20000000000,
+      "big_net_superbatches": 2000,
+      "throughput_pos_per_sec": 1360000,
+      "wall_time_hours": 4.2,
+      "compute_units": 12.12
+    },
+    "session_2_selfplay_rl_gate": {
+      "local_selfplay_games": 36472,
+      "local_selfplay_positions": 3000000,
+      "local_selfplay_wdb": "13026/10379/13067",
+      "rl_finetune_superbatches": 120,
+      "compute_units": 1.04,
+      "gate_r10_120_vs_r9_elo": -269.37,
+      "gate_r10_40_vs_r9_elo": -171.13,
+      "verdict": "REJECTED (80 epochs over 15M subset overfit); R9 retained as best_v5_big.nnue"
+    }
+  },
+  "spsa_tuning": {
+    "parameters_tuned": 50,
+    "time_management_params_excluded": true,
+    "tuning_book": "eval/books/tuning.epd",
+    "iterations": 160,
+    "paired_games": 5120,
+    "tc": "2+0.02",
+    "crashes": 0,
+    "forfeits": 0,
+    "held_out_validation": {
+      "book": "eval/books/validation.epd",
+      "tc": "5+0.05",
+      "games": 200,
+      "wins": 74,
+      "draws": 64,
+      "losses": 62,
+      "elo": 20.87,
+      "elo_err": 31.88,
+      "nelo": 31.69,
+      "verdict": "ACCEPTED & baked into SearchParams defaults"
+    }
+  },
+  "oracle_arm64_neoverse_n1_pgo_calibration": {
+    "wave1_v3_1core_bench11": { "nodes": 1040041, "nps": 797577, "ms": 1304, "ratio": 1.000 },
+    "wave2_dual_thr350_1core_bench11": { "nodes": 1284676, "nps": 811032, "ms": 1584, "ratio": 1.017 },
+    "wave2_dual_thr550_1core_bench11": { "nodes": 1344377, "nps": 734632, "ms": 1830, "ratio": 0.921 },
+    "wave2_dual_thr700_1core_bench11": { "nodes": 983472, "nps": 672689, "ms": 1462, "ratio": 0.843 },
+    "wave2_big_only_1core_bench11": { "nodes": 1027127, "nps": 628596, "ms": 1634, "ratio": 0.788 }
+  },
+  "matches": {
+    "arm64_calibrated_dual_threshold_sweep_vs_wave1_v3": {
+      "tc": "5+0.05",
+      "openings": "eval/books/validation.epd",
+      "games_per_config": 120,
+      "dual_thr350_scale_0938": { "wins": 50, "draws": 31, "losses": 39, "elo": 31.94, "elo_err": 41.86 },
+      "dual_thr550_scale_0998": { "wins": 49, "draws": 40, "losses": 31, "elo": 52.51, "elo_err": 42.33 },
+      "dual_thr700_scale_0891": { "wins": 49, "draws": 37, "losses": 34, "elo": 43.66, "elo_err": 49.00 },
+      "big_only_inf_scale_0894": { "wins": 55, "draws": 40, "losses": 25, "elo": 88.74, "elo_err": 42.62, "nelo": 135.93 },
+      "winner": "big_only (best_v5_big.nnue)"
+    },
+    "arm64_calibrated_ltc_sprt_wave2_vs_wave1": {
+      "tc": "20+0.2",
+      "new_tc_scale": 0.894,
+      "openings": "eval/books/validation.epd",
+      "games": 200,
+      "wins": 70,
+      "draws": 79,
+      "losses": 51,
+      "score_pct": 54.75,
+      "elo": 33.11,
+      "elo_err": 31.46,
+      "nelo": 51.12,
+      "llr": 1.07,
+      "crashes": 0,
+      "forfeits": 0
+    },
+    "ponder_stress_threads2_nnuev5": {
+      "games": 50,
+      "total_moves": 900,
+      "ponder_emitted": 600,
+      "ponder_hits": 300,
+      "ponder_stops": 300,
+      "max_stop_latency_ms": 1.2,
+      "crashes": 0,
+      "hangs": 0
+    },
+    "external_gauntlet_stockfish19_1core": {
+      "tc": "10+0.1",
+      "openings": "eval/books/validation.epd",
+      "vs_sf19_elo2800": {
+        "games": 40,
+        "wins": 29,
+        "draws": 3,
+        "losses": 8,
+        "score_pct": 76.25,
+        "elo_diff": 202.63,
+        "elo_err": 127.12
+      },
+      "vs_sf19_elo3000": {
+        "games": 40,
+        "wins": 23,
+        "draws": 7,
+        "losses": 10,
+        "score_pct": 66.25,
+        "elo_diff": 117.16,
+        "elo_err": 101.80
+      },
+      "vs_sf19_elo3150": {
+        "games": 40,
+        "wins": 16,
+        "draws": 11,
+        "losses": 13,
+        "score_pct": 53.75,
+        "elo_diff": 26.11,
+        "elo_err": 103.65
+      }
+    }
+  }
+}
