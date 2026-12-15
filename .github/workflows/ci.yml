@@ -39,3 +39,8 @@ jobs:
         run: |
           bash -n deploy/run_bot.sh
           LICHESS_BOT_TOKEN="ci_dummy_token" bash deploy/run_bot.sh --check
+
+      - name: Run Lichess Stats API unit tests
+        run: |
+          node --test deploy/stats-api/worker.test.mjs
+          python3 -m py_compile deploy/stats-api/sync_lichess_stats.py

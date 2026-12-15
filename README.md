@@ -11,7 +11,7 @@ An original, from-scratch **C++20 NNUE + Alpha-Beta UCI Chess Engine** (`v100` W
 | **`jw1912/bullet` CUDA Trainers** | `train/bullet/`, `train/export_bullet_v{3,4,5}.py` | Rust/CUDA `NNUEV3`/`V4`/`V5` Big (32 KB) & Small (128-wide) trainers (`binpack_to_bullet.rs` + Hybrid `Lc0 test80-2024` + `S2` corpus builder + FT neuron permutation exporter), cosine LR decay, WDL annealing, resumable checkpoints, and bit-exact `0`-cp Python-to-C++ verification |
 | **WDL Shard & Self-Play Pipeline** | `data/`, `train/`, `engine/src/datagen.{hpp,cpp}`, `eval/datagen_selfplay.py` | Compact 32-byte `.wbin` binary format, native multi-threaded C++20 `datagen` emitting bit-exact 32-byte `bulletformat::ChessBoard` self-play shards, SHA-256 verified shard fetcher, and original PyTorch/CUDA `EmbeddingBag` trainer for `NNUEV1`/`NNUEV2` |
 | **SPRT & 50-Param SPSA** | `eval/` | Local `Disservin/fastchess` installer (`eval/setup_fastchess.sh`), disjoint `sprt.epd` / `tuning.epd` / `validation.epd` suite, `eval/sprt.py` (STC/LTC SPRT + `--new-tc-scale` ARM64 calibration), and resumable multi-core `eval/tune_spsa.py --backend fastchess` across **50 hardware-neutral search-only UCI parameters** |
-| **Lichess Bot Deployment (`v4`+)** | `deploy/` | Hardened `lichess-bot` config template with Polyglot GM book (`POLYGLOT_BOOK`, `POLYGLOT_MAX_DEPTH`), UCI `Contempt` (`ENGINE_CONTEMPT`), local 5/6-piece Syzygy tables (`SYZYGY_PATH`, `SYZYGY_PROBE_LIMIT`), 7-piece Lichess online EGTB (`ONLINE_EGTB_ENABLED`), `0600` runtime env-token launcher, and multi-stage Dockerfile |
+| **Lichess Bot Deployment (`v4`+)** | `deploy/` | Hardened `lichess-bot` config template with Polyglot GM book (`POLYGLOT_BOOK`, `POLYGLOT_MAX_DEPTH`), UCI `Contempt` (`ENGINE_CONTEMPT`), local 5/6-piece Syzygy tables (`SYZYGY_PATH`, `SYZYGY_PROBE_LIMIT`), 7-piece Lichess online EGTB (`ONLINE_EGTB_ENABLED`), `0600` runtime env-token launcher, multi-stage Dockerfile, and live Cloudflare Worker stats API (`deploy/stats-api/`) |
 
 ## Trained Weights & Benchmarks
 
@@ -160,3 +160,15 @@ python3 eval/tune_spsa.py \
      -v "$(pwd)/weights:/app/weights:ro" \
      nnue-chess-bot
    ```
+
+## 5. Live Lichess Stats API (Cloudflare Worker + KV)
+
+A lightweight, CORS-enabled Cloudflare Worker ([`deploy/stats-api/worker.js`](deploy/stats-api/worker.js)) backed by Cloudflare KV and kept fresh on-change from the Oracle VPS ([`deploy/stats-api/sync_lichess_stats.py`](deploy/stats-api/sync_lichess_stats.py)) exposes Neurazor's live Lichess ELO rating, games played, wins, losses, draws, and live game link behind a single fast `GET` endpoint:
+
+```bash
+curl -s https://neurazor-api.som-samantray-316.workers.dev/
+# Health check:
+curl -s https://neurazor-api.som-samantray-316.workers.dev/health
+# Run unit tests locally:
+node --test deploy/stats-api/worker.test.mjs
+```
